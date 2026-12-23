@@ -1,8 +1,9 @@
 """Original editorial recommendations, distinguished from employer requirements."""
 import hashlib
 import re
+from datetime import date, datetime
 
-VERSION = 'unemployer-editorial-3'
+VERSION = 'unemployer-editorial-4'
 HUB_URL = 'https://unemployer.syrupytide17.chatgpt.site'
 
 
@@ -56,35 +57,170 @@ def evidence_panel(card, checked_at=''):
             'source_label': 'Collected listing excerpt'}
 
 
-def tighten_narration(script, card, maximum=80):
+def spoken_pay(stipend):
+    """Read a disclosed amount aloud without changing the figure."""
+    text = str(stipend or '')
+    if not text or re.search(r'unpaid|undisclosed|not disclosed|performance.based', text, re.I):
+        return ''
+    # "25000-25000" is one figure written as a range; read it once.
+    text = re.sub(r'\b(\d[\d,]*)\s*-\s*\1\b', r'\1', text)
+    spoken = re.sub(r'\bINR\s+(\d[\d,]*(?:\s*-\s*\d[\d,]*)?)\s*/\s*monthly\b',
+                    r'\1 rupees per month', text, flags=re.I)
+    spoken = re.sub(r'(?:\bINR|\bRs\.?|\u20b9)\s*(\d[\d,]*(?:\s*-\s*\d[\d,]*)?)(?:\s*/\s*month(?:ly)?\b)?',
+                    lambda m: m.group(1) + (' rupees per month' if '/' in m.group(0) else ' rupees'),
+                    spoken, flags=re.I)
+    spoken = re.sub(r'(\d)\s*-\s*(\d)', r'\1 to \2', spoken)
+    return re.sub(r'\s+', ' ', spoken).strip()
+
+
+def display_pay(stipend):
+    """Compact on-screen pay, e.g. "INR 32000-32000 / monthly" -> "\u20b932000/month"."""
+    text = str(stipend or '').strip()
+    if not text:
+        return ''
+    text = re.sub(r'\b(\d[\d,]*)\s*-\s*\1\b', r'\1', text)
+    text = re.sub(r'(?:\bINR|\bRs\.?)\s*', '\u20b9', text, flags=re.I)
+    text = re.sub(r'\u20b9\s+', '\u20b9', text)
+    text = re.sub(r'\s*/\s*month(?:ly)?\b|\s+per month\b', '/month', text, flags=re.I)
+    text = re.sub(r'(\d)\s*-\s*(\d)', lambda m: m.group(1) + '\u2013' + m.group(2), text)
+    return re.sub(r'\s+', ' ', text).strip()
+
+
+def deadline_phrase(card, today=None):
+    """A spoken deadline the fact validator can confirm against the card."""
+    raw = card.get('deadline')
+    if not raw:
+        return ''
+    try:
+        due = datetime.strptime(raw, '%Y-%m-%d').date()
+    except (ValueError, TypeError):
+        return ''
+    today = today or date.today()
+    days = (due - today).days
+    if 0 <= days <= 6:
+        return due.strftime('%A')  # Matches the card deadline's own weekday.
+    return str(due.day) + due.strftime(' %b')
+
+
+def article(word):
+    """Pick a/an by the following word's sound, including common initialisms."""
+    token = re.sub(r'[^A-Za-z]', '', str(word).split(' ')[0] if word else '')
+    if not token:
+        return 'a'
+    # Letters whose spoken name begins with a vowel sound take "an" (IIT, MBA, SDE).
+    if token.isupper() and token[0] in 'AEFHILMNORSX':
+        return 'an'
+    return 'an' if token[0].lower() in 'aeiou' else 'a'
+
+
+def place(card):
+    """Prefer the remote framing, otherwise the exact collected location."""
+    if card.get('is_remote'):
+        return 'Work from home'
+    return str(card.get('location') or '').strip()
+
+
+def opening(card):
+    """A curiosity-led first line stating only facts present on the card."""
+    company = str(card.get('company') or '').strip()
+    role = str(card.get('role') or '').strip()
+    pay = spoken_pay(card.get('stipend'))
+    due = deadline_phrase(card)
+    where = place(card)
+    a = article(role)
+    if pay:
+        options = [
+            '{0}. That is what {1} is offering for this {2}.'.format(pay, company, role),
+            '{0} is paying {1} for {2} {3}.'.format(company, pay, a, role),
+            ('{0} for {1} {2}, and {3} closes applications {4}.'.format(pay, a, role, company, due)
+             if due else '{0} {1} at {2}, and the stipend is {3}.'.format(
+                 a.capitalize(), role, company, pay)),
+            'Think {0} {1} role pays nothing? {2} is offering {3}.'.format(a, role, company, pay),
+        ]
+    else:
+        options = [
+            ('{0} is hiring {1} {2}, and applications close {3}.'.format(company, a, role, due)
+             if due else '{0} has an open {1} role right now.'.format(company, role)),
+            'Want to work as {0} {1}? {2} is hiring.'.format(a, role, company),
+            ('{0}: {1} needs {2} {3}.'.format(where, company, a, role)
+             if where else '{0} is hiring {1} {2}.'.format(company, a, role)),
+            '{0} just opened {1} {2} position.'.format(company, a, role),
+        ]
+    return options[hook_variant(card) % len(options)]
+
+
+def engagement_lines(card):
+    """A comment prompt, a follow reason, and the link CTA the validator requires."""
+    role = str(card.get('role') or 'role').strip()
+    pay = spoken_pay(card.get('stipend'))
+    prompts = [
+        'Would you apply for this {0}? Tell me in the comments.'.format(role),
+        'Comment the role you want next and I will look for it.',
+        ('Is {0} fair for this work? Say it in the comments.'.format(pay)
+         if pay else 'Is this {0} worth applying to? Comment below.'.format(role)),
+        'Comment your city and I will cover openings there.',
+    ]
+    # Kept to two lines: narration length drives the assembled video's duration.
+    return [prompts[hook_variant(card) % len(prompts)],
+            'Subscribe, and copy the application link from the description.']
+
+
+def video_title(card):
+    """Vary the title so the channel does not publish one repeated pattern."""
+    company = str(card.get('company') or '').strip()
+    role = str(card.get('role') or '').strip()
+    stipend = str(card.get('stipend') or '').strip()
+    paid = stipend and not re.search(r'unpaid|undisclosed|not disclosed', stipend, re.I)
+    due = deadline_phrase(card)
+    candidates = []
+    if paid:
+        candidates.append('{0} | {1} at {2}'.format(stipend, role, company))
+    if due:
+        candidates.append('{0} is hiring: {1} | Apply by {2}'.format(company, role, due))
+    if card.get('is_remote'):
+        candidates.append('{0} is hiring: {1} | Remote'.format(company, role))
+    candidates.append('{0} is hiring: {1}'.format(company, role))
+    order = hook_variant(card) % len(candidates)
+    candidates = candidates[order:] + candidates[:order]
+    for title in candidates:
+        if len(title) <= 100:
+            return title
+    return candidates[-1][:97] + '...'
+
+
+SKIP_TERMS = ('application tip', 'apply link', 'application link', 'check the official',
+              'match your skills', 'read the responsibilities', 'comment', 'subscribe',
+              'in the description')
+
+
+def tighten_narration(script, card, maximum=90):
     """Keep complete generated sentences, a factual opening and useful advice."""
     from .models import VoiceoverLine
-    opening = f"{card['company']} is hiring: {card['role']}."
-    stipend = str(card.get('stipend') or '')
-    if stipend and not re.search(r'unpaid|undisclosed|not disclosed', stipend, re.I):
-        spoken_pay = re.sub(r'\bINR\s+(\d[\d,]*(?:-\d[\d,]*)?)\s*/\s*monthly\b', r'\1 rupees per month', stipend, flags=re.I)
-        opening = f"{spoken_pay}: {card['role']} at {card['company']}."
+    head = opening(card)
     tip = application_tip(card['role'])
-    cta = 'Copy the application link from the description.'
-    budget = maximum - len((opening + ' ' + tip + ' ' + cta).split())
+    tail = engagement_lines(card)
+    stipend = str(card.get('stipend') or '')
+    pay = spoken_pay(card.get('stipend'))
+    budget = maximum - len((head + ' ' + tip + ' ' + ' '.join(tail)).split())
     body = []
     for line in script.voiceover_lines:
         for sentence in re.split(r'(?<=[.!?])\s+', line.text):
-            if any(term in sentence.casefold() for term in
-                   (card['company'].casefold(), 'application tip', 'apply link', 'application link',
-                    'check the official', 'match your skills', 'read the responsibilities')):
+            lowered = sentence.casefold()
+            if card['company'].casefold() in lowered or any(term in lowered for term in SKIP_TERMS):
                 continue
             if stipend and stipend in sentence:
-                continue  # The benefit-first opening already covers compensation.
+                continue  # The opening already states compensation.
+            if pay and re.search(r'stipend|salary|rupees|per month|monthly|inr|₹', sentence, re.I):
+                continue  # The benefit-first opening already stated the amount.
             words = len(sentence.split())
             if words <= budget and sentence.strip():
                 body.append(sentence)
                 budget -= words
-    script.hook = opening
-    if len((opening + ' ' + ' '.join(body) + ' ' + tip + ' ' + cta).split()) < 55:
-        reminder = 'Before applying, check the responsibilities and tailor your résumé honestly to the role.'
+    script.hook = head
+    if len((head + ' ' + ' '.join(body) + ' ' + tip + ' ' + ' '.join(tail)).split()) < 55:
+        reminder = 'Check the responsibilities and tailor your resume honestly to this role.'
         if len(reminder.split()) <= budget:
             body.append(reminder)
-    script.voiceover_lines = [VoiceoverLine(text=opening), *[VoiceoverLine(text=x) for x in body],
-                             VoiceoverLine(text=tip), VoiceoverLine(text=cta)]
+    script.voiceover_lines = [VoiceoverLine(text=head), *[VoiceoverLine(text=x) for x in body],
+                              VoiceoverLine(text=tip), *[VoiceoverLine(text=x) for x in tail]]
     return script

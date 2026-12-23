@@ -72,18 +72,21 @@ def test_real_captioned_assembly_with_music(tmp_path):
     scene = tmp_path / 'scene.png'
     audio = tmp_path / 'voice.wav'
     music = tmp_path / 'music.wav'
+    from shorts.assemble import _binary
+    ffmpeg = _binary('ffmpeg')
+
     def run(args):
         return subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
-    run(['ffmpeg', '-y', '-f', 'lavfi', '-i', 'color=c=navy:s=320x560', '-frames:v', '1', str(scene)])
-    run(['ffmpeg', '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=5', str(audio)])
-    run(['ffmpeg', '-y', '-f', 'lavfi', '-i', 'sine=frequency=220:duration=1', str(music)])
+    run([ffmpeg, '-y', '-f', 'lavfi', '-i', 'color=c=navy:s=320x560', '-frames:v', '1', str(scene)])
+    run([ffmpeg, '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=5', str(audio)])
+    run([ffmpeg, '-y', '-f', 'lavfi', '-i', 'sine=frequency=220:duration=1', str(music)])
     settings = load_shorts_settings()
     settings['assembly'].update(width=320, height=560, min_duration=1, preset='ultrafast')
     timestamps = [{'word': 'Official', 'start': 0, 'end': 2}, {'word': 'listing', 'start': 2, 'end': 4}]
     for background in (None, music):
         output = tmp_path / ('music.mp4' if background else 'plain.mp4')
         assemble_with_captions([scene, scene], audio, output, timestamps, background, settings)
-        result = run(['ffprobe', '-v', 'error', '-show_streams', '-show_format', '-of', 'json', str(output)])
+        result = run([_binary('ffprobe'), '-v', 'error', '-show_streams', '-show_format', '-of', 'json', str(output)])
         probe = json.loads(result.stdout)
         assert {stream['codec_name'] for stream in probe['streams']} == {'h264', 'aac'}
         assert probe['streams'][0]['width'] == 320

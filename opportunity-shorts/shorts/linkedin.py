@@ -8,7 +8,7 @@ import time
 from urllib.parse import urlsplit
 import requests
 from .priority import priority_key, compensation
-from .editorial import application_tip
+from .editorial import application_tip, article
 from .production import atomic_json
 
 SCHEMA = """
@@ -72,6 +72,46 @@ def headers(cfg):
             'Content-Type': 'application/json'}
 
 
+def readable_date(value):
+    """Render the listing's own deadline without changing it."""
+    from datetime import date as _date
+    try:
+        return _date.fromisoformat(str(value)[:10]).strftime('%d %b %Y').lstrip('0')
+    except (ValueError, TypeError):
+        return str(value or '')
+
+
+def linkedin_opening(row, clean):
+    """A varied first line built only from the collected listing facts."""
+    from .editorial import hook_variant
+    company = clean(row.get('company'))
+    title = clean(row.get('title'))
+    pay = clean(row.get('stipend_text') or '')
+    paid = pay and not re.search(r'unpaid|undisclosed|not disclosed', str(row.get('stipend_text') or ''), re.I)
+    deadline = readable_date(row.get('deadline')) if row.get('deadline') else ''
+    options = []
+    if paid:
+        options.append(f'{pay} for {article(title)} {title}. {company} is hiring.')
+        options.append(f'{company} is paying {pay} for {article(title)} {title}.')
+    if deadline:
+        options.append(f'{company} is hiring {article(title)} {title}. Applications close {deadline}.')
+    options.append(f'{company} is hiring: {title}')
+    return options[hook_variant({'id': row.get('id'), 'apply_url': row.get('apply_url')}) % len(options)]
+
+
+def engagement_block(row):
+    """A comment prompt and a follow reason, varied per listing."""
+    from .editorial import hook_variant
+    prompts = [
+        'Would you apply for this one? Tell us in the comments.',
+        'Tag someone who should see this opening.',
+        'Which roles should we cover next? Comment below.',
+        'Comment your city and we will look for openings there.',
+    ]
+    index = hook_variant({'id': row.get('id'), 'apply_url': row.get('apply_url')}) % len(prompts)
+    return [prompts[index], 'Follow Unemployer for verified early-career openings.']
+
+
 def commentary(row):
     row = dict(row)
     def clean(value, limit=250):
@@ -82,18 +122,17 @@ def commentary(row):
     parsed = urlsplit(url)
     if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password:
         raise ValueError('Application URL must be an HTTPS source URL')
-    lines = [f"{clean(row['company'])} is hiring: {clean(row['title'])}", '',
+    lines = [linkedin_opening(row, clean), '',
              'Location: ' + clean(row.get('location') or 'Check the source listing'),
              'Stipend/pay: ' + clean(row.get('stipend_text') or 'Not disclosed')]
     from .trust import is_promoted
     if is_promoted(row):
         lines.insert(0, 'Promoted listing — paid collaboration')
     if row.get('deadline'):
-        lines.append('Apply by: ' + clean(row['deadline']))
-    lines += ['', clean(application_tip(row['title']), 450),
-              '', 'Apply through the source listing:', url,
-              '', 'Check the source for current eligibility and availability.',
-              ' '.join(discovery_hashtags(row))]
+        lines.append('Apply by: ' + clean(readable_date(row['deadline'])))
+    lines += ['', 'Apply through the source listing:', url,
+              '', 'Application tip: ' + clean(application_tip(row['title']), 450),
+              '', ' '.join(discovery_hashtags(row)[:3])]
     result = '\n'.join(lines)
     if len(result) > 3000:
         raise ValueError('LinkedIn commentary exceeds 3000 characters')
@@ -204,8 +243,30 @@ def reconcile(conn, cfg, http=requests):
     conn.commit()
 
 
-def run_cycle(pipeline):
-    cfg = configuration(pipeline.settings)
+def x_configuration(settings):
+    cfg = dict(settings.get('x', {}))
+    channel = os.getenv('BUFFER_X_CHANNEL_ID', '').strip()
+    return dict(cfg, enabled=bool(channel), provider='buffer', service='twitter',
+                buffer_channel_id=channel, author='buffer:' + channel,
+                buffer_organization_id=configuration(settings).get('buffer_organization_id'))
+
+
+def x_text(row):
+    # Budget two units for any character and preserve the complete application URL.
+    link = row['apply_url'] or ''
+    if link and (urlsplit(link).scheme != 'https' or any(ch.isspace() for ch in link)):
+        return None
+    budget = min(110, (280 - len(link.encode('utf-16-le')) // 2 - 1) // 2)
+    if budget < 20:
+        return None
+    headline = ' '.join(' at '.join(filter(None, (row['title'], row['company']))).split())
+    if len(headline) > budget:
+        headline = headline[:budget-1].rstrip() + '…'
+    return headline + ('\n' + link if link else '')
+
+
+def run_cycle(pipeline, platform='linkedin'):
+    cfg = x_configuration(pipeline.settings) if platform == 'x' else configuration(pipeline.settings)
     conn = pipeline.posts.conn
     conn.executescript(SCHEMA)
     if not cfg.get('enabled'):
@@ -215,6 +276,8 @@ def run_cycle(pipeline):
         from .media_host import cleanup_optional
         reconcile(conn,cfg)
         cleanup_optional(conn,cfg)
+    elif platform == 'x':
+        reconcile(conn, cfg)
     if pipeline.settings.get('growth',{}).get('enabled'):
         from .growth.policy import due
         if not due(conn,pipeline.settings,'linkedin'):
@@ -234,7 +297,7 @@ def run_cycle(pipeline):
     reconcile(conn, cfg)
     blocked = conn.execute("SELECT 1 FROM linkedin_posts WHERE author=? AND status='blocked' LIMIT 1", (cfg['author'],)).fetchone()
     if blocked:
-        return {'state': 'blocked', 'message': 'Resolve rejected LinkedIn authorization/payload before resuming'}
+        return {'state': 'blocked', 'message': f'Resolve rejected {platform} authorization/payload before resuming'}
     if pipeline.settings.get('growth',{}).get('enabled'):
         from .growth.publishing import try_publish
         content=try_publish(pipeline,'linkedin')
@@ -250,7 +313,7 @@ def run_cycle(pipeline):
     for row in rows:
         if pipeline.settings.get('growth',{}).get('enabled'):
             from .growth.policy import diverse
-            if not diverse(conn,row,'linkedin',pipeline.settings,now):continue
+            if not diverse(conn,row,platform,pipeline.settings,now):continue
         saved = conn.execute('SELECT status FROM linkedin_posts WHERE opportunity_id=? AND author=?', (row['id'], cfg['author'])).fetchone()
         if saved and saved['status'] != 'pending':
             continue  # Already posted/ambiguous items must not starve fresh candidates.
@@ -267,13 +330,23 @@ def run_cycle(pipeline):
                 'attempts_24h': count, 'daily_limit': int(cfg.get('daily_limit', 10)),
                 'next_retry_at': (datetime.fromisoformat(oldest)+timedelta(hours=24)).isoformat() if oldest else None,
                 'message': 'Local LinkedIn daily cap reached; independent of YouTube'}
-        state = publish_one(conn, row, cfg)
+        if platform == 'x':
+            card = dict(row)
+            if card.get("stipend_text"):
+                card["company"] += " | " + card["stipend_text"]
+            content_text = x_text(card)
+            if not content_text:
+                continue
+            from .buffer_api import publish
+            state = publish(conn, dict(row, content_text=content_text), cfg)
+        else:
+            state = publish_one(conn, row, cfg)
         if state == 'posted':
             published.append(row['id'])
             if pipeline.settings.get('growth',{}).get('enabled'):
                 from .growth.policy import published as log_publication
                 out=conn.execute('SELECT post_urn FROM linkedin_posts WHERE opportunity_id=? AND author=?',(row['id'],cfg['author'])).fetchone()
-                log_publication(conn,row['id'],'linkedin','opportunity_alert','opportunities',row['company'],row['title'],external_id=out[0] if out else None)
+                log_publication(conn,row['id'],platform,'opportunity_alert','opportunities',row['company'],row['title'],external_id=out[0] if out else None)
         elif state == 'accepted':
             accepted.append(row['id'])
         if state in ('blocked', 'pending', 'uncertain') or (interval > 0 and state in ('posted', 'accepted')) or len(published) + len(accepted) >= int(cfg.get('max_posts_per_cycle', 3)):
@@ -281,19 +354,19 @@ def run_cycle(pipeline):
     return {'state': 'running', 'published': published, 'accepted': accepted}
 
 
-def background(config_dir=None):
+def background(config_dir=None, platform='linkedin'):
     from .pipeline import Pipeline
     from collector.config import load_settings
-    health = Path(load_settings(config_dir)['db_path']).parent / 'linkedin-health.json'
+    health = Path(load_settings(config_dir)['db_path']).parent / f'{platform}-health.json'
     while True:
         p = None
         try:
             p = Pipeline(config_dir)
-            result = run_cycle(p)
+            result = run_cycle(p, platform)
         except ValueError as exc:
             result = {'state': 'configuration_error', 'message': str(exc)}
         except Exception:
-            result = {'state': 'error', 'message': 'LinkedIn configuration, token, or API unavailable; YouTube continues. Run LinkedIn status/check.'}
+            result = {'state': 'error', 'message': f'{platform} configuration, token, or API unavailable. Check the connected account.'}
         finally:
             if p is not None:
                 p.close()

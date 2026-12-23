@@ -57,7 +57,7 @@ def channels(organization):
 
 
 def check(cfg):
-    cache_key = (cfg['buffer_organization_id'], cfg['buffer_channel_id'])
+    cache_key = (cfg['buffer_organization_id'], cfg['buffer_channel_id'], cfg.get('service'))
     cached = _channel_cache.get(cache_key)
     if cached and time.monotonic() - cached[0] < 3600:
         return cached[1]
@@ -65,10 +65,13 @@ def check(cfg):
     if len(matches) != 1:
         raise BufferError('Configured Buffer channel is not accessible in this organization')
     channel = matches[0]
-    if channel['service'] != 'linkedin' or channel['type'] != 'page':
+    if cfg.get('service') == 'twitter':
+        if channel['service'] != 'twitter':
+            raise BufferError('Configured Buffer channel must be an X account')
+    elif channel['service'] != 'linkedin' or channel['type'] != 'page':
         raise BufferError('Buffer target must be a LinkedIn company page')
     if channel['isDisconnected'] or channel['isLocked'] or channel['isQueuePaused']:
-        raise BufferError('Buffer LinkedIn page is disconnected, locked or paused; reconnect/unpause in Buffer')
+        raise BufferError('Buffer channel is disconnected, locked or paused; reconnect/unpause in Buffer')
     limits = query('query { dailyPostingLimits(input:{channelIds:['+json.dumps(cfg['buffer_channel_id'])+']}) { channelId isAtLimit limit sent scheduled } }').get('dailyPostingLimits', [])
     if any(item.get('isAtLimit') for item in limits if item.get('channelId') == cfg['buffer_channel_id']):
         raise BufferError('Buffer company-page daily posting limit reached; retry after allowance resets')
@@ -97,7 +100,7 @@ def publish(conn, row, cfg, http=requests, _without_image=False):
         return 'deferred'
     headers = auth_headers()
     from .media_host import prepare_optional
-    media_url=None if _without_image else prepare_optional(conn,row,cfg)
+    media_url=None if _without_image or (cfg.get('service') == 'twitter' and not cfg.get('image_cards')) else prepare_optional(conn,row,cfg)
     assets='[{image:{url:'+json.dumps(media_url)+'}}]' if media_url else '[]'
     reserve_request()  # Exhausted request budgets must not claim a create as uncertain.
     claim = conn.execute("UPDATE linkedin_posts SET status='publishing',commentary=?,attempted_at=?,error=NULL WHERE opportunity_id=? AND author=? AND status='pending'",
@@ -107,7 +110,10 @@ def publish(conn, row, cfg, http=requests, _without_image=False):
     conn.commit()
     if claim.rowcount != 1:
         return 'claimed'
-    document = 'mutation { createPost(input:{channelId:'+json.dumps(cfg['buffer_channel_id'])+',text:'+json.dumps(text) +',schedulingType:automatic,mode:shareNow,assets:'+assets+',needsApproval:false}) { __typename ... on PostActionSuccess { post { '+POST_FIELDS+' } } ... on MutationError { message } } }'
+    schedule = 'mode:shareNow'
+    if cfg.get('due_at'):
+        schedule = 'mode:customScheduled,dueAt:' + json.dumps(cfg['due_at'])
+    document = 'mutation { createPost(input:{channelId:'+json.dumps(cfg['buffer_channel_id'])+',text:'+json.dumps(text) +',schedulingType:automatic,'+schedule+',assets:'+assets+',needsApproval:false}) { __typename ... on PostActionSuccess { post { '+POST_FIELDS+' } } ... on MutationError { message } } }'
     state, id, retry, error = 'uncertain', None, None, None
     rejected_image=False
     try:
@@ -176,6 +182,18 @@ def reconcile(conn, cfg):
         state = 'posted' if post['status']=='sent' else 'delivery_failed' if post['status']=='error' else 'accepted'
         conn.execute('UPDATE linkedin_posts SET status=?,post_urn=?,error=? WHERE opportunity_id=? AND author=?',
                      (state,post['id'],'Delivery failed; inspect Buffer, do not recreate blindly' if state=='delivery_failed' else None,row['opportunity_id'],cfg['author']))
+        if state == 'posted':
+            # Growth content (tech news, Top 3 lists) has no opportunities row, and a
+            # LinkedIn-only database may not have the table at all.
+            opportunity = conn.execute('SELECT company,title FROM opportunities WHERE id=?',
+                                       (row['opportunity_id'],)).fetchone() if conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='opportunities'").fetchone() else None
+            if opportunity and conn.execute("SELECT 1 FROM sqlite_master WHERE name='content_publications'").fetchone():
+                platform = 'x' if cfg.get('service') == 'twitter' else 'linkedin'
+                conn.execute(
+                    'INSERT OR IGNORE INTO content_publications VALUES (?,?,?,?,?,?,?,?,?)',
+                    (row['opportunity_id'], platform, 'opportunity_alert', 'opportunities',
+                     opportunity[0], opportunity[1], '', now.isoformat(), post['id']))
     conn.commit()
     if cfg.get('image_cards'):
         from .media_host import cleanup_optional

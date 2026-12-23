@@ -1,1 +1,4 @@
-{% extends "base.html" %}{% block content %}<div class="eyebrow">OUR ADVICE · NOT AN EMPLOYER REQUIREMENT</div><div class="panel"><h2>Show your work.</h2><p>{{ application_tip }}</p></div>{% if deadline_badge != 'Apply soon' %}<div class="badge">{{ deadline_badge }}</div>{% endif %}{% endblock %}
+{% extends "base.html" %}{% block content %}
+{% if deadline_badge and deadline_badge != 'Apply soon' %}<section class="datecard entrance"><span class="calendar-mark"></span><div><small>Application deadline</small><h2>{{ deadline_badge | replace('Apply by ', '') }}</h2></div></section>{% endif %}
+<section class="advice entrance"><small>Unemployer application tip</small><p>{{ application_tip }}</p></section>
+{% endblock %}

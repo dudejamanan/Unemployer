@@ -80,6 +80,29 @@ def run_daily(config_dir=None, collect=True, upload=False, manual_export=False):
         pipeline.close()
 
 
+def quiet_until(settings, now):
+    """End of the configured no-upload window if `now` (IST) falls inside it, else None.
+
+    Videos published 03:00-06:00 IST drew a median of 9-17 views against ~50 for the
+    18:00-midnight slots, so uploads wait for the audience instead of firing at 4am.
+    """
+    window = str(settings.get('automation', {}).get('quiet_hours_ist') or '').strip()
+    if not window or '-' not in window:
+        return None
+    start_text, end_text = (part.strip() for part in window.split('-', 1))
+    sh, sm = map(int, start_text.split(':'))
+    eh, em = map(int, end_text.split(':'))
+    now = now.astimezone(IST)
+    start = now.replace(hour=sh, minute=sm, second=0, microsecond=0)
+    end = now.replace(hour=eh, minute=em, second=0, microsecond=0)
+    if start <= end:
+        return end if start <= now < end else None
+    # The window crosses midnight, e.g. 23:00-07:00.
+    if now >= start:
+        return end + timedelta(days=1)
+    return end if now < end else None
+
+
 def run_automatic(pipeline, result, upload=False, manual_export=False):
     """Bounded unattended queue: no human approvals, no rejected or duplicate posts."""
     from .pipeline import fact_digest
@@ -113,17 +136,26 @@ def run_automatic(pipeline, result, upload=False, manual_export=False):
     if gate and datetime.fromisoformat(gate['retry_after']) > now:
         result['paused_until'] = gate['retry_after']
         return result
+    service = None
+    blocked = False
     if upload:
         try:
             service = youtube_service(pipeline.settings)
             result['uploaded'].extend(reconcile_pending(pipeline, service))
         except Exception as exc:
+            # Publishing credentials are independent of generation. Keep building a bounded
+            # queue so a restored connection publishes at once instead of starting cold.
             result['errors'].append('YouTube connection: ' + str(exc))
-            result['youtube_connection_blocked'] = True
-            return result  # LinkedIn has its own thread; do not generate unusable videos.
+            result['youtube_connection_blocked'] = blocked = True
+    publishable = (upload or manual_export) and not blocked
+    quiet = quiet_until(pipeline.settings, now)
+    if quiet and publishable:
+        # Keep building overnight so the morning slot publishes at once.
+        result['quiet_hours_until'] = quiet.isoformat()
+        publishable = False
     if spacing > 0 and result['uploaded']:
         return result
-    if upload and pipeline.settings.get('growth',{}).get('enabled'):
+    if publishable and pipeline.settings.get('growth',{}).get('enabled'):
         from .growth.publishing import try_publish
         content = try_publish(pipeline,'youtube',service=service)
         if content['handled']:
@@ -136,9 +168,14 @@ def run_automatic(pipeline, result, upload=False, manual_export=False):
         retry = pipeline.posts.conn.execute('SELECT retry_after FROM upload_retries WHERE opportunity_id=?', (row['opportunity_id'],)).fetchone()
         if retry and datetime.fromisoformat(retry['retry_after']) > now:
             continue
-        if (not immediate and datetime.fromisoformat(row['scheduled_at']) > now) or not (upload or manual_export):
+        if (not immediate and datetime.fromisoformat(row['scheduled_at']) > now) or not publishable:
             continue
         try:
+            opportunity = pipeline.db.get(row['opportunity_id'])
+            if pipeline.settings.get('growth', {}).get('enabled'):
+                from .growth.policy import diverse
+                if not opportunity or not diverse(pipeline.posts.conn, opportunity, 'youtube', pipeline.settings, now):
+                    continue
             card = pipeline.card(row['opportunity_id'])
             manifest = Path(pipeline.settings['paths']['output_dir']) / card['id'] / 'manifest.json'
             pipeline.build(card['id'])
@@ -171,6 +208,24 @@ def run_automatic(pipeline, result, upload=False, manual_export=False):
         except (requests.RequestException, ValueError, KeyError) as exc:
             result['errors'].append(str(exc))
             return result
+    source_age_limit = int(pipeline.settings['automation'].get('max_source_age_hours', 24))
+
+    def still_publishable(record):
+        if not record['is_open'] or not record['last_seen_at']:
+            return False
+        if record['deadline'] and record['deadline'] < now.date().isoformat():
+            return False
+        checked = datetime.fromisoformat(record['last_seen_at'].replace('Z', '+00:00'))
+        return checked >= now - timedelta(hours=source_age_limit)
+
+    # Count only a backlog that could still upload; stale ready videos are dead weight.
+    ready_backlog = sum(1 for record in pipeline.posts.conn.execute(
+        'SELECT o.last_seen_at, o.is_open, o.deadline FROM posts p '
+        "JOIN opportunities o ON o.id=p.opportunity_id WHERE p.status='ready'")
+        if still_publishable(record))
+    result['ready_backlog'] = ready_backlog
+    if ready_backlog >= int(pipeline.settings['automation'].get('max_ready_backlog', 8)):
+        return result
     maximum = int(pipeline.settings['automation']['max_builds_per_run'])
     queued = pipeline.posts.conn.execute('SELECT COUNT(*) FROM schedules').fetchone()[0]
     capacity = maximum if immediate else max(0, maximum - queued)
@@ -180,7 +235,9 @@ def run_automatic(pipeline, result, upload=False, manual_export=False):
         "WHERE p.status IN ('ready','uploading','posted')")}
     attempts = 0
     candidates = pipeline.db.list(status=None, limit=10000, today=now.date())
-    candidates.sort(key=lambda row: priority_key(row, now.date(), int(priority.get('urgent_deadline_days', 3))))
+    recognized = priority.get('recognized_companies', []) or []
+    candidates.sort(key=lambda row: priority_key(
+        row, now.date(), int(priority.get('urgent_deadline_days', 3)), recognized))
     for row in candidates:
         if attempts >= capacity:
             break
@@ -235,7 +292,7 @@ def run_automatic(pipeline, result, upload=False, manual_export=False):
             occupied.add(timestamp.isoformat())
             used_roles.add(role_key)
             result['generated'].append(row['id'])
-            if immediate and (upload or manual_export):
+            if immediate and publishable:
                 try:
                     value = pipeline.upload(row['id'], manual_export=manual_export)
                     result['uploaded'].append(str(value))
@@ -316,6 +373,7 @@ def run_daemon(config_dir=None, upload=True):
         from threading import Thread
         from .linkedin import background
         Thread(target=background, args=(config_dir,), daemon=True, name='linkedin-publisher').start()
+        Thread(target=background, args=(config_dir, 'x'), daemon=True, name='x-publisher').start()
         from .growth.operations import background as growth_background
         Thread(target=growth_background,args=(config_dir,),daemon=True,name='growth-operations').start()
         health_path = lock_path.parent / 'worker-health.json'
@@ -341,10 +399,17 @@ def run_daemon(config_dir=None, upload=True):
                     log.info(json.dumps(pending))
                 result = run_daily(config_dir, collect=collect, upload=upload)
                 log.info(json.dumps(result))
+                if result.get('youtube_connection_blocked'):
+                    from .alerts import notify
+                    notify(lock_path.parent / 'alert-state.json', 'youtube-auth',
+                           'Unemployer: YouTube is disconnected',
+                           'Uploads are paused until you reconnect. In the project folder run: python -m shorts auth')
                 atomic_json(health_path, {'state': 'idle', 'last_completed_at': datetime.now(timezone.utc).isoformat(),
                                          'generated': len(result['generated']), 'uploaded': len(result['uploaded']), 'errors': result['errors'],
                                          'youtube_paused_until': result.get('paused_until'),
-                                         'youtube_next_upload_at': result.get('next_upload_at')})
+                                         'youtube_next_upload_at': result.get('next_upload_at'),
+                                         'youtube_connection_blocked': bool(result.get('youtube_connection_blocked')),
+                                         'quiet_hours_until': result.get('quiet_hours_until')})
                 import sys
                 if sys.stdout is not None:
                     print(json.dumps(result), flush=True)

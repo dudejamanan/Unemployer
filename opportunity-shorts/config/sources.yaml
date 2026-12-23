@@ -14,7 +14,10 @@ remotive:
 # Bounded pages of current listings, so a missing item never marks an older card closed.
 unstop:
   enabled: true
-  max_pages: 10         # up to 180 listings per collection
+  max_pages: 10         # up to 180 listings per catalogue per collection
+  # Hackathons carry hard registration deadlines and real organiser names, which
+  # makes them strong Shorts material. Supported: internships, hackathons, jobs, competitions.
+  opportunity_types: [internships, hackathons]
 aicte:
   enabled: true
   max_pages: 10         # up to 120 listings per collection

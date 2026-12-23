@@ -50,6 +50,9 @@ def validate_script(script: ScriptDoc, card: dict):
             allowed_dates = [date.strftime(fmt) for fmt in ('%d %b', '%d %B', '%b %d', '%B %d',
                 '%d %b %Y', '%d %B %Y', '%b %d %Y', '%B %d %Y', '%b %d, %Y', '%B %d, %Y', '%d/%m/%Y')]
             allowed_dates.append(card['deadline'])
+            # Same deadline, unpadded spoken forms ("8 Nov"), so narration reads naturally.
+            allowed_dates += [str(date.day) + date.strftime(' %b'), str(date.day) + date.strftime(' %B'),
+                              date.strftime('%b ') + str(date.day), date.strftime('%B ') + str(date.day)]
             evidence += ' ' + ' '.join(allowed_dates)
         except ValueError:
             errors.append('Card deadline must be YYYY-MM-DD')

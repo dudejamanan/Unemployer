@@ -20,6 +20,15 @@ def deadline_date(value):
         return None
 
 
+# Each public catalogue keeps its own URL namespace and opportunity kind.
+UNSTOP_CATALOGUES = {
+    'internships': {'paths': ('/internships/',), 'opp_type': 'internship'},
+    'hackathons': {'paths': ('/hackathons/',), 'opp_type': 'hackathon'},
+    'jobs': {'paths': ('/jobs/',), 'opp_type': 'job'},
+    'competitions': {'paths': ('/competitions/', '/quiz/'), 'opp_type': 'competition'},
+}
+
+
 class UnstopSource(Source):
     name = 'unstop'
     closes_missing = False  # A bounded/filtered catalogue is not a full-board snapshot.
@@ -29,9 +38,20 @@ class UnstopSource(Source):
 
     def fetch(self, client, cfg):
         out, seen = [], set()
+        requested = cfg.get('opportunity_types') or ['internships']
+        unknown = [kind for kind in requested if kind not in UNSTOP_CATALOGUES]
+        if unknown:
+            raise FetchError('Unsupported Unstop catalogue: ' + ', '.join(unknown))
+        for kind in requested:
+            out.extend(self._catalogue(client, cfg, kind, seen))
+        return out
+
+    def _catalogue(self, client, cfg, kind, seen):
+        catalogue = UNSTOP_CATALOGUES[kind]
+        out = []
         for page in range(1, int(cfg.get('max_pages', 10)) + 1):
             response = client.get_json('https://unstop.com/api/public/opportunity/search-result', params={
-                'opportunity': 'internships', 'oppstatus': 'open', 'page': page, 'per_page': 18})
+                'opportunity': kind, 'oppstatus': 'open', 'page': page, 'per_page': 18})
             data = response.get('data') if isinstance(response, dict) else None
             if not isinstance(data, dict) or not isinstance(data.get('data'), list):
                 raise FetchError('Unstop public listing response schema changed')
@@ -54,6 +74,8 @@ class UnstopSource(Source):
                 # Use that scope only when the record does not supply another location.
                 if not location:
                     location = 'Remote - India' if remote else 'India (exact location not supplied)'
+                if catalogue['opp_type'] == 'hackathon' and not location:
+                    location = 'India'
                 requirements = job.get('regnRequirements') or {}
                 description = html_to_text(job.get('details', ''))
                 eligibility = requirements.get('eligibility')
@@ -73,11 +95,11 @@ class UnstopSource(Source):
                     currency = 'INR' if detail.get('currency') == 'fa-rupee' else str(detail.get('currency', ''))
                     salary = f"{currency} {amount} / {detail.get('pay_in', 'period not specified')}".strip()
                 url = urljoin('https://unstop.com/', job.get('seo_url') or job.get('public_url') or '')
-                if not url.startswith('https://unstop.com/internships/'):
+                if not any(url.startswith('https://unstop.com' + path) for path in catalogue['paths']):
                     continue
                 out.append(Opportunity(self.name, self.key(cfg), external_id, job.get('title', ''),
                     (job.get('organisation') or {}).get('name', ''), url,
-                    location=location, is_remote=remote, opp_type='internship',
+                    location=location, is_remote=remote, opp_type=catalogue['opp_type'],
                     description=description, stipend_text=salary, batch_years=sorted(set(years)),
                     deadline=deadline_date(requirements.get('end_regn_dt') or job.get('end_date')),
                     posted_at=parse_any_datetime(job.get('approved_date') or job.get('updated_at'))))

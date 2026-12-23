@@ -280,6 +280,36 @@ An independent company-page text-post queue now runs alongside YouTube inside th
 
 The enriched Shorts format includes a benefit-first hook, eligibility, a dated source excerpt, clearly labelled application advice, and a consistent narrator. See [content format](docs/CONTENT_FORMAT.md).
 
+## Tech news Shorts
+
+A second content vertical covers product launches from official vendor newsrooms
+(Google, Google DeepMind, OpenAI, AWS, GitHub, Hugging Face, NVIDIA) and career-relevant
+reporting on hiring, layoffs and placements. Every spoken claim comes from the publisher's
+own feed entry: the hook restates the headline, the body quotes the announcement summary,
+and the only original sentence is a clearly labelled note on why it matters. Narration that
+contains a number absent from the source is refused, announcements are separated from
+reported coverage so an outlet is never described as "announcing", and each video and
+LinkedIn post credits the source with its link and date. Feeds, cadence and the freshness
+window live under `growth.tech_news` in [config/shorts.yaml](config/shorts.yaml).
+
+## Audience and reliability notes
+
+- **Hooks** are curiosity-led but built only from card facts (disclosed stipend, exact
+  location, the card's own deadline weekday). Fact validation is unchanged.
+- **Engagement**: each script ends with a comment prompt, a subscribe reason, and the
+  application-link CTA last.
+- **Ranking**: recognizable employers publish first, then stipend tier and deadline
+  urgency. Extend the list with `automation.priority.recognized_companies`.
+- **Hackathons** are collected from Unstop alongside internships through
+  `unstop.opportunity_types` in [config/sources.yaml](config/sources.yaml).
+- **Narration resilience**: Edge TTS rate limits are retried with backoff before a build
+  is failed, and a substitute Indian-English voice is used only as a last resort.
+- **Generation is independent of publishing**: if YouTube credentials expire, the worker
+  keeps building a bounded queue (`automation.max_ready_backlog`) instead of idling, so a
+  restored connection publishes immediately rather than starting from an empty queue.
+- **ffmpeg location**: set `paths.ffmpeg_dir` when ffmpeg is not on `PATH`. Keep the build
+  in a permanent folder; a `PATH` entry into `Downloads` breaks when that folder moves.
+
 ## Autonomous audience engine
 
 The current audience engine adds source-backed career guides and weekly roundups alongside opportunity alerts, shared publication spacing, diversity controls and dated measurement history. It uses local Ollama and automated evidence validation; no human approval is required. See [operations and recovery](docs/AUDIENCE_ENGINE.md), [implementation report](docs/AUDIENCE_ENGINE_REPORT.md), and [partnership groundwork](docs/OUTREACH.md). Email signup and owner-only analytics remain explicit integration boundaries.
