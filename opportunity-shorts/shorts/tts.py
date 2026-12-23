@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import subprocess
 import os
 
@@ -56,12 +57,18 @@ async def _generate_with_edge_tts(text: str, voice: str, output_path: Path) -> l
     return timestamps
 
 
+def _ffmpeg() -> str:
+    """Share the assembly module's binary resolution."""
+    from .assemble import _binary
+    return _binary("ffmpeg")
+
+
 def _normalize_loudness(input_path: Path, output_path: Path) -> None:
     """Normalize audio loudness using ffmpeg loudnorm filter."""
     try:
         subprocess.run(
             [
-                "ffmpeg", "-y", "-i", str(input_path),
+                _ffmpeg(), "-y", "-i", str(input_path),
                 "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
                 "-b:a", "128k",
                 str(output_path)
@@ -100,6 +107,75 @@ def _estimate_word_timestamps(text: str, duration: float) -> list[dict]:
     return timestamps
 
 
+TRANSIENT_RE = re.compile(
+    r"(?:403|429|500|502|503|504)|timed out|timeout|temporar|"
+    r"connect|handshake|ssl|reset by peer|empty audio|too many requests",
+    re.I,
+)
+
+
+def _candidate_voices(voice, settings):
+    """Requested voice first; other configured voices are last-resort substitutes."""
+    configured = settings.get("voices", {}) or {}
+    ordered = [voice]
+    for key in ("male", "female"):
+        value = configured.get(key)
+        if isinstance(value, str) and value.strip():
+            ordered.append(value.strip())
+    seen = set()
+    return [v for v in ordered if not (v in seen or seen.add(v))]
+
+
+def _is_transient(exc) -> bool:
+    """Edge TTS rate limits, refused handshakes and dropped sockets recover on retry."""
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError, ConnectionError, OSError)):
+        return True
+    return bool(TRANSIENT_RE.search(str(exc)))
+
+
+def _generate_with_audaxity(text, settings, cache_dir, use_cache):
+    from tempfile import TemporaryDirectory
+    from .assemble import _get_audio_duration
+
+    cfg = settings["voices"]["audaxity"]
+    root = Path(cfg["root"]).resolve()
+    python = root / ".venv" / "Scripts" / "python.exe"
+    if not python.is_file():
+        raise RuntimeError(f"Audaxity Python environment missing: {python}")
+    language = cfg.get("language", "en-US")
+    voice = cfg.get("voice", "af_heart")
+    key = _get_cache_key(text, f"audaxity-kokoro-v1|{root}|{language}|{voice}")
+    audio = cache_dir / f"{key}.mp3"
+    if not use_cache or not audio.is_file():
+        program = (
+            "import sys; from pathlib import Path; "
+            "from app.services.lecture_voice_service import KokoroEngine; "
+            "Path(sys.argv[1]).write_bytes(KokoroEngine().synthesize("
+            "sys.stdin.buffer.read().decode('utf-8'), sys.argv[2], sys.argv[3]))"
+        )
+        with TemporaryDirectory(dir=cache_dir) as directory:
+            wav = Path(directory) / "narration.wav"
+            mp3 = wav.with_suffix(".mp3")
+            process = subprocess.run(
+                [str(python), "-c", program, str(wav.resolve()), language, voice],
+                input=text.encode("utf-8"), capture_output=True, cwd=root,
+                env={**os.environ, "HF_HUB_OFFLINE": "1"},
+                creationflags=_NO_WINDOW, timeout=int(cfg.get("timeout_seconds", 180)),
+            )
+            if process.returncode or not wav.is_file():
+                detail = process.stderr.decode("utf-8", errors="replace").strip().splitlines()
+                raise RuntimeError("Audaxity Kokoro failed: " + (detail[-1] if detail else "no audio"))
+            subprocess.run(
+                [_ffmpeg(), "-y", "-i", str(wav), "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
+                 "-b:a", "128k", str(mp3)], stdin=subprocess.DEVNULL,
+                creationflags=_NO_WINDOW, capture_output=True, check=True, timeout=60,
+            )
+            _get_audio_duration(mp3)
+            mp3.replace(audio)
+    duration = _get_audio_duration(audio)
+    return TTSResult(str(audio), duration, _estimate_word_timestamps(text, duration))
+
+
 async def generate_tts(
     text: str,
     voice: Optional[str] = None,
@@ -123,23 +199,57 @@ async def generate_tts(
     if not text.strip():
         raise ValueError("Narration text cannot be empty")
     from .assemble import _get_audio_duration
-    cache_key = _get_cache_key(text, voice)
     cache_dir = _get_cache_dir(settings)
-    cached_path = cache_dir / f"{cache_key}.mp3"
-    metadata = cache_dir / f"{cache_key}.json"
-    if use_cache and cached_path.exists() and metadata.exists():
-        duration = _get_audio_duration(cached_path)
-        return TTSResult(str(cached_path), duration, json.loads(metadata.read_text(encoding="utf-8")))
-    temp_path = cache_dir / f"{cache_key}_temp.mp3"
-    try:
-        timestamps = await asyncio.wait_for(_generate_with_edge_tts(text, voice, temp_path), timeout=90)
-        _normalize_loudness(temp_path, cached_path)
-        duration = _get_audio_duration(cached_path)
-        timestamps = timestamps or _estimate_word_timestamps(text, duration)
-        metadata.write_text(json.dumps(timestamps, ensure_ascii=False), encoding="utf-8")
-        return TTSResult(str(cached_path), duration, timestamps)
-    finally:
-        temp_path.unlink(missing_ok=True)
+    voice_settings = settings.get("voices", {}) or {}
+    if voice_settings.get("provider") == "audaxity":
+        return await asyncio.to_thread(_generate_with_audaxity, text, settings, cache_dir, use_cache)
+    candidates = _candidate_voices(voice, settings)
+
+    def cache_hit(candidate):
+        key = _get_cache_key(text, candidate)
+        audio, meta = cache_dir / f"{key}.mp3", cache_dir / f"{key}.json"
+        if use_cache and audio.exists() and meta.exists():
+            return TTSResult(str(audio), _get_audio_duration(audio),
+                             json.loads(meta.read_text(encoding="utf-8")))
+        return None
+
+    # Any previously rendered narration of this text is preferable to a new request.
+    for candidate in candidates:
+        hit = cache_hit(candidate)
+        if hit is not None:
+            return hit
+
+    attempts = max(1, int(voice_settings.get("max_attempts", 4)))
+    backoff = [float(x) for x in voice_settings.get("retry_backoff_seconds", (3, 9, 20))]
+    last = None
+    for attempt in range(attempts):
+        # Keep the configured narrator; substitute a voice only as a last resort.
+        candidate = voice if attempt < attempts - 1 or len(candidates) == 1 else candidates[-1]
+        key = _get_cache_key(text, candidate)
+        cached_path, metadata = cache_dir / f"{key}.mp3", cache_dir / f"{key}.json"
+        temp_path = cache_dir / f"{key}_temp.mp3"
+        try:
+            timestamps = await asyncio.wait_for(
+                _generate_with_edge_tts(text, candidate, temp_path), timeout=90)
+            _normalize_loudness(temp_path, cached_path)
+            duration = _get_audio_duration(cached_path)
+            timestamps = timestamps or _estimate_word_timestamps(text, duration)
+            metadata.write_text(json.dumps(timestamps, ensure_ascii=False), encoding="utf-8")
+            if candidate != voice:
+                logger.warning("Narration used substitute voice %s after %s failed", candidate, voice)
+            return TTSResult(str(cached_path), duration, timestamps)
+        except Exception as exc:  # noqa: BLE001 - classified below
+            last = exc
+            cached_path.unlink(missing_ok=True)
+            if not _is_transient(exc) or attempt + 1 >= attempts:
+                raise
+            delay = backoff[min(attempt, len(backoff) - 1)]
+            logger.warning("TTS attempt %s/%s failed (%s); retrying in %ss",
+                           attempt + 1, attempts, exc, delay)
+            await asyncio.sleep(delay)
+        finally:
+            temp_path.unlink(missing_ok=True)
+    raise RuntimeError(f"TTS failed after {attempts} attempts: {last}")
 
 
 def get_voice_for_post(post_index: int, settings: Optional[dict] = None) -> str:

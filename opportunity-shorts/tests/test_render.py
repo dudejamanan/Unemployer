@@ -45,18 +45,11 @@ def test_scene_templates():
 
 
 def test_get_theme_rotation():
-    """Test theme rotation."""
+    """Every Short uses one fixed brand palette so the channel is recognisable in the feed."""
     settings = load_shorts_settings()
-    themes = settings["theme"]["color_schemes"]
-
-    theme0 = _get_theme(settings, 0)
-    theme1 = _get_theme(settings, 1)
-    theme2 = _get_theme(settings, 2)
-
-    assert theme0 == themes[0]
-    assert theme1 == themes[1]
-    assert theme2 == themes[0]  # Should wrap around
-
+    themes = [_get_theme(settings, i) for i in range(3)]
+    assert themes[0] == themes[1] == themes[2]
+    assert themes[0]["primary"] == "#101c28" and themes[0]["accent"] == "#79efbc"
 
 def test_get_scene_specs():
     """Test scene specification generation."""

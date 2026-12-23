@@ -5,6 +5,8 @@ from .store import migrate,now,update_topic,identifier
 from .research import config,seed,research_topic
 from .content import draft,build,validate_ready
 from .model import ask
+from ..priority import REMOTE_RE,DEMAND_RE
+from ..editorial import spoken_pay
 
 
 def maintenance(pipeline,config_dir=None):
@@ -14,7 +16,7 @@ def maintenance(pipeline,config_dir=None):
     last=conn.execute('SELECT MAX(started_at) FROM research_runs').fetchone()[0]
     if last and datetime.now(timezone.utc)-datetime.fromisoformat(last)<timedelta(minutes=interval):return {'state':'spacing'}
     from ..pipeline import IST
-    if datetime.now(IST).weekday()==int(pipeline.settings['growth'].get('roundup_weekday',4)):
+    if datetime.now(IST).weekday() in roundup_weekdays(pipeline.settings):
         roundup=create_roundup(pipeline)
         if roundup:
             item=conn.execute('SELECT * FROM content_items WHERE id=?',(roundup,)).fetchone()
@@ -28,6 +30,8 @@ def maintenance(pipeline,config_dir=None):
                     conn.execute("UPDATE content_items SET status='deferred',error=? WHERE id=?",(type(exc).__name__,roundup))
                     conn.execute("UPDATE research_runs SET status='deferred',completed_at=?,error=? WHERE id=?",(now(),type(exc).__name__,run));conn.commit()
                     return {'state':'deferred','content_id':roundup,'stage':'roundup_build'}
+    news=tech_news_step(pipeline,cfg)
+    if news:return news
     rows=conn.execute("SELECT * FROM career_topics WHERE status IN ('discovered','researching','researched','drafted','deferred') AND (retry_after IS NULL OR retry_after<=?) ORDER BY CASE status WHEN 'drafted' THEN 0 WHEN 'researched' THEN 1 ELSE 2 END,discovered_at",(now(),)).fetchall()
     from .discovery import priority
     row=min(rows,key=lambda r:priority(conn,r)) if rows else None
@@ -47,32 +51,147 @@ def maintenance(pipeline,config_dir=None):
         return {'state':'deferred','topic_id':row['id'],'stage':stage,'reason':message}
 
 
+def roundup_weekdays(settings):
+    """Days (Mon=0) a Top 3 list is made; daily unless configured otherwise."""
+    growth = settings.get('growth', {}) or {}
+    days = growth.get('roundup_weekdays')
+    if days is None:
+        return {int(growth.get('roundup_weekday', 4))}
+    return {int(d) for d in days}
+
+
+# Each theme is a factual filter over real cards; nothing in a title or hook is
+# claimed beyond what the three selected listings themselves state.
+ROUNDUP_THEMES = {
+    'remote': {
+        'match': lambda row: bool(REMOTE_RE.search((row['title'] or '') + ' ' + (row['location'] or ''))),
+        'title': '3 paid remote internships hiring right now',
+        'hook': 'Three paid remote roles you can apply to from home today.',
+    },
+    'tech': {
+        'match': lambda row: bool(DEMAND_RE.search(row['title'] or '')),
+        'title': '3 paid tech internships open right now',
+        'hook': 'Three paid tech roles open for applications right now.',
+    },
+    'paid': {
+        'match': lambda row: True,
+        'title': '3 of the best paid openings on our list today',
+        'hook': 'These are three of the best paid openings on our list today.',
+    },
+}
+
+
 def create_roundup(pipeline):
     from ..pipeline import IST,fact_digest
     from ..priority import priority_key,compensation
     from collector.db import row_to_card
     from ..models import ScriptDoc,OnScreenText,VoiceoverLine
-    conn=pipeline.posts.conn;today=datetime.now(IST).date()
-    id='roundup-'+today.strftime('%G-W%V')
-    existing=conn.execute('SELECT id FROM content_items WHERE id=?',(id,)).fetchone()
-    if existing:return existing[0]
-    candidates=sorted(pipeline.db.list(status=None,limit=10000,today=today),key=lambda r:priority_key(r,today))
-    selected=[];companies=set()
-    for row in candidates:
-        if row['status']=='rejected' or not row['last_seen_at'] or datetime.fromisoformat(row['last_seen_at'].replace('Z','+00:00'))<datetime.now(timezone.utc)-timedelta(hours=24):continue
-        if compensation(row['stipend_text'])[0]!=2 or row['company'].casefold() in companies:continue
-        if not row['verified'] and row['source'] not in ('greenhouse','lever','ashby'):continue
-        selected.append(row);companies.add(row['company'].casefold())
-        if len(selected)==3:break
-    if len(selected)<3:return None
-    lines=['Compare these paid early-career openings before you apply.']
-    for r in selected:lines.append(r['title']+' at '+r['company']+'. Listed compensation: '+r['stipend_text']+'.')
-    lines+=['Check eligibility, location and the deadline on each source page.','Copy the application links from the description.']
-    if len(' '.join(lines).split())>100:return None
-    description='A source-linked weekly shortlist; no selection guarantees.\n'+'\n'.join(r['apply_url'] for r in selected)+'\n#Internships #FresherJobs #Shorts #Unemployer'
-    script=ScriptDoc(lines[0],[VoiceoverLine(l) for l in lines],OnScreenText('Weekly opportunity shortlist','Unemployer','','','','','Check the source links'),'This week’s paid opportunity shortlist',description,['#Internships','#FresherJobs','#Shorts','#Unemployer'])
-    hashes={r['id']:fact_digest(row_to_card(r)) for r in selected}
     import hashlib
-    evidence={'facts':hashes,'script_hash':hashlib.sha256(json.dumps(script.to_dict(),sort_keys=True).encode()).hexdigest()}
-    conn.execute('INSERT INTO content_items VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',(id,'weekly_roundup','opportunities',script.title,None,json.dumps(list(hashes)),'drafted',json.dumps(script.to_dict()),None,now(),None,json.dumps(evidence),None));conn.commit()
-    return id
+    conn=pipeline.posts.conn;today=datetime.now(IST).date()
+    existing=conn.execute("SELECT id FROM content_items WHERE format='weekly_roundup' AND id LIKE ?",('roundup-'+today.isoformat()+'%',)).fetchone()
+    if existing:return existing[0]
+    # Do not repeat an opening that a list featured in the last three days.
+    recent=set()
+    since=(datetime.now(timezone.utc)-timedelta(days=3)).isoformat()
+    for (ids,) in conn.execute("SELECT opportunity_ids FROM content_items WHERE format='weekly_roundup' AND created_at>=?",(since,)):
+        recent.update(json.loads(ids or '[]'))
+    # Structured sources the single-listing Shorts already publish from: ATS boards,
+    # the government AICTE internship portal, and the Himalayas remote-jobs API.
+    trusted=set((pipeline.settings.get('growth',{}) or {}).get('roundup_sources') or
+                ('greenhouse','lever','ashby','aicte','himalayas'))
+    pool=[]
+    for row in sorted(pipeline.db.list(status=None,limit=10000,today=today),key=lambda r:priority_key(r,today)):
+        if row['id'] in recent or row['status']=='rejected' or not row['last_seen_at']:continue
+        if datetime.fromisoformat(row['last_seen_at'].replace('Z','+00:00'))<datetime.now(timezone.utc)-timedelta(hours=24):continue
+        if compensation(row['stipend_text'])[0]!=2:continue
+        if not row['verified'] and row['source'] not in trusted:continue
+        pool.append(row)
+    names=list(ROUNDUP_THEMES)
+    first=today.toordinal()%len(names)
+    for theme in names[first:]+names[:first]:
+        spec=ROUNDUP_THEMES[theme];selected=[];companies=set()
+        for row in pool:
+            if row['company'].casefold() in companies or not spec['match'](row):continue
+            selected.append(row);companies.add(row['company'].casefold())
+            if len(selected)==3:break
+        if len(selected)<3:continue
+        if theme=='paid':
+            selected=sorted(pool,key=lambda r:-compensation(r['stipend_text'])[1])
+            chosen=[];companies=set()
+            for row in selected:
+                if row['company'].casefold() in companies:continue
+                chosen.append(row);companies.add(row['company'].casefold())
+                if len(chosen)==3:break
+            selected=chosen
+        # Ascending pay, so "the last one pays the most" is true by construction.
+        selected.sort(key=lambda r:compensation(r['stipend_text'])[1])
+        amounts=[compensation(r['stipend_text'])[1] for r in selected]
+        hook=spec['hook']
+        if amounts[-1]>amounts[-2]:hook+=' Stay for the last one, it pays the most.'
+        lines=[hook]
+        for i,r in enumerate(selected,1):
+            lines.append('Number '+str(i)+': '+r['title']+' at '+r['company']+', paying '+(spoken_pay(r['stipend_text']) or r['stipend_text'])+'.')
+        tail=['Check eligibility, location and the deadline on each source page.','Subscribe for a new list every day, and copy the links from the description.']
+        if len(' '.join(lines+tail).split())>100:
+            tail=['Copy the application links from the description.']
+        lines+=tail
+        if len(' '.join(lines).split())>100:continue
+        title=spec['title']
+        description=('A source-linked daily shortlist; no selection guarantees.\n'
+                     +'\n'.join(str(i)+'. '+r['company']+' - '+r['title']+': '+r['apply_url'] for i,r in enumerate(selected,1))
+                     +'\n#Internships #RemoteJobs #FresherJobs #Shorts #Unemployer')
+        script=ScriptDoc(lines[0],[VoiceoverLine(l) for l in lines],OnScreenText(title,'Unemployer','','','','','Links in the description'),title,description,['#Internships','#RemoteJobs','#FresherJobs','#Shorts','#Unemployer'])
+        hashes={r['id']:fact_digest(row_to_card(r)) for r in selected}
+        evidence={'facts':hashes,'theme':theme,'script_hash':hashlib.sha256(json.dumps(script.to_dict(),sort_keys=True).encode()).hexdigest()}
+        id='roundup-'+today.isoformat()+'-'+theme
+        conn.execute('INSERT INTO content_items VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',(id,'weekly_roundup','opportunities',script.title,None,json.dumps(list(hashes)),'drafted',json.dumps(script.to_dict()),None,now(),None,json.dumps(evidence),None));conn.commit()
+        return id
+    return None
+
+
+def roundup_linkedin_post(conn,item,channel_url='https://www.youtube.com/@unemployerr'):
+    """LinkedIn copy for a Top 3 list: each opening with its own link, no video-only CTAs."""
+    from ..editorial import display_pay
+    script=json.loads(item['script'])
+    # Every item is visible at once on LinkedIn, so the video's "stay for the last one" goes.
+    hook=script['hook'].replace('Stay for the last one, it pays the most.','Number 3 pays the most.')
+    parts=[script['title'],'',hook,'']
+    for n,id in enumerate(json.loads(item['opportunity_ids']),1):
+        r=conn.execute('SELECT * FROM opportunities WHERE id=?',(id,)).fetchone()
+        parts.append(str(n)+'. '+r['title']+' at '+r['company']+' \u00b7 '+r['location']+' \u00b7 '+(display_pay(r['stipend_text']) or 'Pay not disclosed'))
+        parts.append('   Apply: '+r['apply_url'])
+    parts+=['','Check eligibility, location and the deadline on each source page. No selection guarantees.','',
+            'Which one would you apply to? Tell me in the comments.','',
+            'A new list every day on YouTube: '+channel_url,'','#Internships #RemoteJobs #FresherJobs #Unemployer']
+    return '\n'.join(parts)
+
+
+def tech_news_step(pipeline,cfg):
+    """Build a drafted announcement, otherwise draft the freshest one available."""
+    settings=pipeline.settings
+    news_cfg=(settings.get('growth',{}) or {}).get('tech_news',{}) or {}
+    if not news_cfg.get('enabled',True):return None
+    conn=pipeline.posts.conn
+    pending=conn.execute("SELECT id FROM content_items WHERE format='tech_news' AND status='drafted' ORDER BY created_at DESC LIMIT 1").fetchone()
+    if pending:
+        run=conn.execute('INSERT INTO research_runs(topic_id,stage,status,started_at) VALUES (?,?,?,?)',(None,'tech_news_build','working',now())).lastrowid;conn.commit()
+        try:
+            build(conn,pending['id'],settings,cfg)
+            conn.execute("UPDATE research_runs SET status='completed',completed_at=? WHERE id=?",(now(),run));conn.commit()
+            return {'state':'completed','content_id':pending['id'],'stage':'tech_news_build'}
+        except Exception as exc:
+            message=str(exc)[:350] if isinstance(exc,(ValueError,RuntimeError)) else type(exc).__name__
+            conn.execute("UPDATE content_items SET status='deferred',error=? WHERE id=?",(message,pending['id']))
+            conn.execute("UPDATE research_runs SET status='deferred',completed_at=?,error=? WHERE id=?",(now(),message,run));conn.commit()
+            return {'state':'deferred','content_id':pending['id'],'stage':'tech_news_build','reason':message}
+    # Only look for new announcements when the next news slot is actually approaching.
+    hours=int(news_cfg.get('every_hours',12))
+    last=conn.execute("SELECT MAX(published_at) FROM content_publications WHERE format='tech_news'").fetchone()[0]
+    if last and datetime.now(timezone.utc)-datetime.fromisoformat(last.replace('Z','+00:00'))<timedelta(hours=hours):
+        return None
+    if conn.execute("SELECT 1 FROM content_items WHERE format='tech_news' AND status='ready' LIMIT 1").fetchone():
+        return None  # A built Short is already waiting for its publishing slot.
+    from .technews import create
+    content_id=create(pipeline)
+    if not content_id:return None
+    return {'state':'drafted','content_id':content_id,'stage':'tech_news_draft'}

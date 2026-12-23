@@ -98,7 +98,12 @@ class Pipeline:
         llm_identity['editorial'] = VERSION
         changed_generator = (self.settings['automation']['enabled'] and existing_manifest.exists() and
                              json.loads(existing_manifest.read_text()).get('llm') != llm_identity)
-        script = ScriptDoc.from_dict(json.loads(post.script_json)) if post and post.script_json != '{}' and not changed and not changed_generator else self.script(card['id'])
+        # A script that failed to build will fail again unchanged (same narration, same
+        # cached audio, same duration), so regenerate rather than pinning the bad one.
+        failed_before = bool(post and post.status == 'failed')
+        reusable = (post and post.script_json != '{}' and not changed
+                    and not changed_generator and not failed_before)
+        script = ScriptDoc.from_dict(json.loads(post.script_json)) if reusable else self.script(card['id'])
         valid, errors = validate_script(script, card)
         if not valid:
             raise ValueError('; '.join(errors))

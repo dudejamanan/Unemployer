@@ -103,6 +103,9 @@ def validate_ready(conn,item,cfg):
         import re
         urls=set(re.findall(r'https?://[^\s]+',script.description))
         if not permitted<=urls or urls-permitted-{'https://unemployer.syrupytide17.chatgpt.site'}:raise ValueError('Guide source links changed')
+    elif item['format']=='tech_news':
+        from .technews import validate as validate_news
+        validate_news(conn,item)
     elif item['format']=='weekly_roundup':
         from ..pipeline import fact_digest
         from collector.db import row_to_card
@@ -134,6 +137,13 @@ def build(conn,content_id,settings,cfg):
     if item['format']=='weekly_roundup':plan=roundup_scenes(conn,item)
     audio=asyncio.run(generate_tts(' '.join(l.text for l in script.voiceover_lines),settings['voices']['male'],settings))
     render_settings={**settings,'assembly':{**settings['assembly'],'max_duration':settings.get('growth',{}).get('guide_max_duration_seconds',60)}}
+    if item['format']=='weekly_roundup':
+        # Title, one scene per numbered item, then the closing scene: cut on the
+        # first word of each so "Number 2" is on screen while it is being read.
+        lines=[l.text for l in script.voiceover_lines]
+        starts=line_starts(lines,audio.word_timestamps)
+        if starts and len(starts)>=len(plan):
+            render_settings['assembly']['scene_starts']=starts[:len(plan)]
     scenes=[]
     for i,scene in enumerate(plan):
         path=folder/f'scene-{i:02d}.png'
@@ -147,10 +157,24 @@ def build(conn,content_id,settings,cfg):
     return str(video)
 
 
+def line_starts(lines,word_timestamps):
+    """When each line's first word is spoken, or None if the words cannot be aligned."""
+    import re
+    norm=lambda w:re.sub(r'[^a-z0-9]','',str(w).lower())
+    starts=[0.0];pos=0
+    for line in lines[1:]:
+        first=norm(line.split()[0]) if line.split() else ''
+        found=next((j for j in range(pos,len(word_timestamps)) if norm(word_timestamps[j].get('word'))==first),None)
+        if found is None:return None
+        starts.append(float(word_timestamps[found]['start']));pos=found+1
+    return starts
+
+
 def roundup_scenes(conn,item):
-    scenes=[{'heading':'This week’s opportunity shortlist','body':'Compare the fit, then apply through the original source.','label':'WEEKLY ROUNDUP'}]
-    for id in json.loads(item['opportunity_ids']):
+    scenes=[{'heading':item['title'],'body':'Compare the fit, then apply through the original source.','label':'TODAY’S TOP 3'}]
+    for n,id in enumerate(json.loads(item['opportunity_ids']),1):
         r=conn.execute('SELECT * FROM opportunities WHERE id=?',(id,)).fetchone()
-        scenes.append({'heading':r['title'],'body':r['company']+' · '+r['location']+' · '+(r['stipend_text'] or 'Compensation not disclosed'),'label':'SOURCE-LINKED OPENING'})
+        from ..editorial import display_pay
+        scenes.append({'heading':r['title'],'body':r['company']+' · '+r['location']+' · '+(display_pay(r['stipend_text']) or 'Compensation not disclosed'),'label':'NUMBER '+str(n)})
     scenes.append({'heading':'Check eligibility before applying','body':'Source links are in the description. No selection guarantees.','label':'YOUR NEXT STEP'})
     return scenes

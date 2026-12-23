@@ -35,7 +35,7 @@ def _get_template_dir(settings: dict) -> Path:
 def _get_theme(settings: dict, theme_index: int) -> dict:
     """Get color theme by index (rotates through available themes)."""
     themes = settings["theme"]["color_schemes"]
-    return themes[theme_index % len(themes)]
+    return dict(themes[0], primary="#101c28", secondary="#193747", accent="#79efbc", text="#f6f8f4")
 
 
 def _extract_domain(url: str) -> str:
@@ -92,7 +92,7 @@ def render_scene(
                            autoescape=select_autoescape(['html'])).get_template(template_file.name)
     import base64
     font_css = ''
-    fonts = list(Path(settings['paths']['fonts_dir']).glob('*.ttf'))
+    fonts = sorted(Path(settings['paths']['fonts_dir']).glob('*.ttf'))
     if fonts:
         encoded = base64.b64encode(fonts[0].read_bytes()).decode('ascii')
         font_css = f"@font-face {{font-family:ShortsFont;src:url(data:font/ttf;base64,{encoded})}}"
@@ -144,6 +144,14 @@ def render_scene(
         if not fits:
             browser.close()
             raise ValueError('Scene text exceeds the safe area; shorten listing text before rendering')
+        if scene_type in {"facts", "role", "deadline", "cta", "guide"}:
+            frames = Path(output_path).with_suffix(".motion")
+            frames.mkdir(exist_ok=True)
+            page.evaluate("document.getAnimations().forEach(a => a.pause())")
+            for index in range(18):
+                page.evaluate("(ms) => document.getAnimations().forEach(a => a.currentTime = ms)", index * 40)
+                page.screenshot(path=str(frames / f"{index:02d}.png"))
+            page.evaluate("document.getAnimations().forEach(a => a.finish())")
         page.screenshot(path=str(output_path))
         browser.close()
 
@@ -176,7 +184,7 @@ def render_all_scenes(
     output_dir.mkdir(parents=True, exist_ok=True)
 
     theme = _get_theme(settings, theme_index)
-    settings = {**settings, 'layout_variant': theme_index % 3}
+    settings = {**settings, 'layout_variant': 0}
     scene_paths = []
 
     for i, scene_type in enumerate(LAYOUT_SEQUENCE):

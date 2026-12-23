@@ -38,10 +38,10 @@ def try_publish(pipeline,platform,service=None,content_id=None):
     cfg=pipeline.settings.get('growth',{})
     if not cfg.get('enabled'):return {'handled':False}
     conn=pipeline.posts.conn
-    if platform=='linkedin':
-        from ..linkedin import configuration,SCHEMA
+    if platform in ('linkedin','x'):
+        from ..linkedin import configuration,x_configuration,SCHEMA
         conn.executescript(SCHEMA)
-        channel=configuration(pipeline.settings);author=channel['author']
+        channel=(x_configuration if platform=='x' else configuration)(pipeline.settings);author=channel['author']
         if not channel.get('enabled'):return {'handled':True,'state':'disabled'}
         if channel.get('provider')!='buffer':return {'handled':True,'state':'unsupported_growth_provider'}
         if content_id:
@@ -49,7 +49,7 @@ def try_publish(pipeline,platform,service=None,content_id=None):
             from ..buffer_api import check
             headers(channel);check(channel);reconcile(conn,channel)
         if conn.execute("SELECT 1 FROM linkedin_posts WHERE author=? AND status='blocked' LIMIT 1",(author,)).fetchone():return {'handled':True,'state':'blocked'}
-        for row in conn.execute("SELECT d.content_id,l.post_urn FROM content_deliveries d JOIN linkedin_posts l ON l.opportunity_id=d.content_id WHERE d.platform='linkedin' AND d.status!='published' AND l.author=? AND l.status='posted'",(author,)).fetchall():
+        for row in conn.execute("SELECT d.content_id,l.post_urn FROM content_deliveries d JOIN linkedin_posts l ON l.opportunity_id=d.content_id WHERE d.platform=? AND d.status!='published' AND l.author=? AND l.status='posted'",(platform,author)).fetchall():
             complete(pipeline,row['content_id'],platform,row['post_urn'])
         since=(datetime.now(timezone.utc)-timedelta(hours=24)).isoformat()
         count=conn.execute('SELECT COUNT(*) FROM linkedin_attempts WHERE author=? AND attempted_at>=?',(author,since)).fetchone()[0]
@@ -64,7 +64,7 @@ def try_publish(pipeline,platform,service=None,content_id=None):
         service=service or youtube_service(pipeline.settings)
         reconcile_youtube(pipeline,service)
         if not due(conn,pipeline.settings,platform):return {'handled':True,'state':'reconciled'}
-    items=conn.execute("SELECT * FROM content_items WHERE status IN ('ready','published') ORDER BY CASE format WHEN 'weekly_roundup' THEN 0 ELSE 1 END,created_at").fetchall()
+    items=conn.execute("SELECT * FROM content_items WHERE status IN ('ready','published') ORDER BY CASE format WHEN 'weekly_roundup' THEN 0 WHEN 'tech_news' THEN 1 ELSE 2 END,created_at").fetchall()
     for item in items:
         if content_id and item['id']!=content_id:continue
         existing=conn.execute('SELECT * FROM content_deliveries WHERE content_id=? AND platform=?',(item['id'],platform)).fetchone()
@@ -75,11 +75,22 @@ def try_publish(pipeline,platform,service=None,content_id=None):
         except ValueError as exc:
             conn.execute("UPDATE content_items SET status='deferred',error=? WHERE id=?",(str(exc),item['id']));conn.commit();continue
         script=ScriptDoc.from_dict(json.loads(item['script']))
-        if platform=='linkedin':
-            from ..linkedin import configuration
+        if platform in ('linkedin','x'):
+            from ..linkedin import x_text
             from ..buffer_api import publish
-            channel=configuration(pipeline.settings)
-            text=script.title+'\n\n'+'\n\n'.join(l.text for l in script.voiceover_lines[1:])+'\n\n'+script.description.replace('#Shorts','')
+            if item['format']=='tech_news':
+                from .technews import linkedin_post
+                text=linkedin_post(json.loads(item['evidence_hash'] or '{}'),pipeline.settings.get('business',{}).get('hub_url',''))
+            elif item['format']=='weekly_roundup':
+                from .workflow import roundup_linkedin_post
+                handle=pipeline.settings['upload'].get('expected_channel_handle','unemployerr')
+                text=roundup_linkedin_post(conn,item,'https://www.youtube.com/@'+handle)
+            else:
+                text=script.title+'\n\n'+'\n\n'.join(l.text for l in script.voiceover_lines[1:])+'\n\n'+script.description.replace('#Shorts','')
+            if platform == 'x':
+                url = pipeline.settings.get('business', {}).get('hub_url', '').rstrip('/')
+                text = x_text({'title': script.title, 'company': '', 'apply_url': url})
+                if not text:continue
             if len(text)>3000:continue
             state=publish(conn,{'id':item['id'],'content_text':text},channel)
             if state=='posted':complete(pipeline,item['id'],platform,conn.execute('SELECT post_urn FROM linkedin_posts WHERE opportunity_id=? AND author=?',(item['id'],channel['author'])).fetchone()[0])

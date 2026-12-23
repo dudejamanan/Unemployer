@@ -7,7 +7,9 @@ llm:
   base_url: http://127.0.0.1:11434
   model: qwen3:8b
   temperature: 0.6
-  max_retries: 2
+  max_retries: 4
+  # Installed smaller model, used after two transient 500s/timeouts from the main one.
+  fallback_model: qwen3.5:4b
   timeout_seconds: 300
   fallback_on_failure: false
   num_ctx: 4096
@@ -16,14 +18,20 @@ llm:
 
 automation:
   enabled: true
-  max_builds_per_run: 3
+  max_builds_per_run: 4
   interval_minutes: 30
   collection_interval_minutes: 15
   publishing_mode: immediate
-  min_upload_interval_minutes: 720  # Controlled audience experiment: up to two Shorts/day.
+  # Every 3h inside the open window gives ~6 Shorts/day, the same volume as before,
+  # without spending any of them on the dead 01:00-08:00 IST slot.
+  min_upload_interval_minutes: 180
+  quiet_hours_ist: "01:00-08:00"
+  max_ready_backlog: 8  # Keep a warm queue without hoarding videos that go stale.
   priority:
     skip_unpaid: true
     urgent_deadline_days: 3
+    # Recognizable employers publish first; add your own names here.
+    recognized_companies: []
 
 # Voice settings (edge-tts)
 linkedin:
@@ -40,16 +48,30 @@ linkedin:
 
 # Voice settings (edge-tts)
 # Run: edge-tts --list-voices | grep "en-IN" to see available Indian-English voices
+x:
+  image_cards: true
+  min_post_interval_minutes: 1440
+  daily_limit: 1
+  max_posts_per_cycle: 1
+
 voices:
+  provider: audaxity
+  audaxity:
+    root: M:/Audaxity_backend/academic-ai-backend
+    language: en-US
+    voice: af_heart  # Fixed female narrator for all Shorts
+    timeout_seconds: 180
   male: en-IN-PrabhatNeural  # Indian-English male voice
   female: en-IN-NeerjaNeural  # Indian-English female voice
   alternate: false  # Consistent narrator for the enriched opportunity series.
+  max_attempts: 4  # Edge TTS rate limits are transient; retry before failing a build.
+  retry_backoff_seconds: [3, 9, 20]
 
 # Script constraints
 script:
-  min_words: 55
-  max_words: 70
-  target_duration_seconds: 25  # Target 20-35s, aim for middle
+  min_words: 60
+  max_words: 72  # Measured ~0.6s/word, so this stays inside assembly.max_duration.
+  target_duration_seconds: 32  # Target 28-38s with the engagement tail.
   max_title_chars: 100
   hinglish_enabled: true  # Allow light Hinglish in Latin script
 
@@ -74,7 +96,14 @@ theme:
       background: "#faf5ff"
 
 assembly:
+  mascot_intro: true
+  scene_graphics_revision: 4
+  ambient_brand: true
   subtle_motion: true
+  # Narration now carries a comment prompt and a subscribe ask, so allow a little
+  # more room than the 40s default while keeping Shorts well under a minute.
+  min_duration: 20
+  max_duration: 46
 captions:
   highlight_words: true
 
@@ -85,14 +114,37 @@ business:
 growth:
   prospect_preparation_limit: 15  # Research only; no automatic outbound messaging.
   enabled: true
+  tech_news:
+    enabled: true
+    every_hours: 12  # Two tech news Shorts a day at most.
+    # Vendor newsrooms go quiet over weekends, so a 48h window leaves Monday with
+    # nothing to cover. The description always carries the publication date.
+    max_age_hours: 96
+    # Official vendor newsrooms. Each spoken claim comes from the feed entry itself.
+    feeds:
+      - {name: google-ai, publisher: Google, url: "https://blog.google/technology/ai/rss/"}
+      - {name: deepmind, publisher: Google DeepMind, url: "https://deepmind.google/blog/rss.xml"}
+      - {name: openai, publisher: OpenAI, url: "https://openai.com/news/rss.xml"}
+      - {name: aws, publisher: AWS, url: "https://aws.amazon.com/blogs/aws/feed/"}
+      - {name: github, publisher: GitHub, url: "https://github.blog/feed/"}
+      - {name: huggingface, publisher: Hugging Face, url: "https://huggingface.co/blog/feed.xml"}
+      - {name: nvidia, publisher: NVIDIA, url: "https://blogs.nvidia.com/feed/"}
+      # Reported coverage, framed as reporting and always attributed with a source link.
+      - {name: et-tech, publisher: Economic Times Tech, category: hiring, url: "https://economictimes.indiatimes.com/tech/rssfeeds/13357270.cms"}
+      - {name: ie-jobs, publisher: The Indian Express, category: hiring, url: "https://indianexpress.com/section/jobs/feed/"}
+      - {name: techcrunch, publisher: TechCrunch, category: hiring, url: "https://techcrunch.com/feed/"}
   autonomous: true
   research_interval_minutes: 60
   guide_every_days: 2
   guide_max_duration_seconds: 60
-  roundup_weekday: 4  # Friday; only if three credible fresh paid openings exist.
+  roundup_weekday: 4  # Legacy single day; roundup_weekdays below takes precedence.
+  # A daily Top 3 list (themes rotate: remote / tech / best paid). Lists give viewers
+  # a reason to watch to the end and to save, which single listings do not.
+  roundup_weekdays: [0, 1, 2, 3, 4, 5, 6]
+  roundup_every_hours: 20
   linkedin_weekdays_only: true
   diversity:
-    company_hours: 24
+    company_hours: 72
     role_hours: 72
 
 # Upload and scheduling
@@ -113,6 +165,9 @@ upload:
 
 # Paths (relative to project root or absolute)
 paths:
+  # Explicit ffmpeg location. A PATH entry into a Downloads folder breaks whenever
+  # that folder is moved or cleaned; keep the build somewhere permanent.
+  ffmpeg_dir: "D:/downloads/ffmpeg-8.0.1-essentials_build/ffmpeg-8.0.1-essentials_build/bin"
   output_dir: "out"
   assets_dir: "assets"
   fonts_dir: "assets/fonts"

@@ -23,3 +23,23 @@ boards:
   - {ats: lever, token: paytmpayments, company: "Paytm Payments Services", priority: false}
   - {ats: greenhouse, token: hackerrank, company: "HackerRank", priority: false}
   - {ats: greenhouse, token: zscaler, company: "Zscaler", priority: false}
+  # Verified against each vendor's public job-board API on 15 November 2026, and kept
+  # only where the board actually advertises India locations. Recognizable employers
+  # carry their own search demand, which unknown listings cannot.
+  - {ats: lever, token: meesho, company: "Meesho", priority: true}
+  - {ats: greenhouse, token: databricks, company: "Databricks", priority: true}
+  - {ats: greenhouse, token: okta, company: "Okta", priority: true}
+  - {ats: greenhouse, token: mongodb, company: "MongoDB", priority: true}
+  - {ats: greenhouse, token: cloudflare, company: "Cloudflare", priority: true}
+  - {ats: ashby, token: elevenlabs, company: "ElevenLabs", priority: true}
+  - {ats: greenhouse, token: airbnb, company: "Airbnb", priority: true}
+  - {ats: greenhouse, token: druva, company: "Druva", priority: false}
+  - {ats: greenhouse, token: groww, company: "Groww", priority: true}
+  - {ats: greenhouse, token: datadog, company: "Datadog", priority: false}
+  - {ats: greenhouse, token: flexport, company: "Flexport", priority: false}
+  - {ats: greenhouse, token: twilio, company: "Twilio", priority: false}
+  - {ats: greenhouse, token: coinbase, company: "Coinbase", priority: false}
+  - {ats: greenhouse, token: figma, company: "Figma", priority: true}
+  - {ats: greenhouse, token: samsara, company: "Samsara", priority: false}
+  - {ats: greenhouse, token: duolingo, company: "Duolingo", priority: false}
+  - {ats: ashby, token: cohere, company: "Cohere", priority: false}

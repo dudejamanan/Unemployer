@@ -472,13 +472,37 @@ def test_dashboard_review(pipeline, monkeypatch):
     assert pipeline.db.get(pipeline.test_id)['status'] == 'approved'
 
 
-def test_expired_youtube_connection_stops_generation(pipeline, monkeypatch):
+def test_expired_youtube_connection_keeps_warm_queue_without_uploading(pipeline, monkeypatch):
+    """A publishing credential failure must not also stop content generation."""
     from shorts.scheduler import run_automatic
     p = pipeline
     p.settings['automation'].update(enabled=True, publishing_mode='immediate')
     monkeypatch.setattr('shorts.upload.youtube_service', Mock(side_effect=ValueError('YouTube authorization expired')))
     build = Mock()
+    upload = Mock()
     monkeypatch.setattr(p, 'build', build)
+    monkeypatch.setattr(p, 'upload', upload)
     result = run_automatic(p, {'generated': [], 'uploaded': [], 'errors': []}, upload=True)
     assert result['youtube_connection_blocked'] is True
+    # Build the backlog so a restored connection publishes at once instead of starting cold.
+    build.assert_called()
+    # But never attempt to publish while the channel is unreachable.
+    upload.assert_not_called()
+    assert result['uploaded'] == []
+
+
+def test_ready_backlog_cap_stops_generation(pipeline, monkeypatch):
+    """The warm queue is bounded; a stale ready video can never be published."""
+    from shorts.scheduler import run_automatic
+    p = pipeline
+    p.settings['automation'].update(enabled=True, publishing_mode='immediate', max_ready_backlog=1)
+    monkeypatch.setattr('shorts.upload.youtube_service', Mock(side_effect=ValueError('YouTube authorization expired')))
+    build = Mock()
+    monkeypatch.setattr(p, 'build', build)
+    # A fresh, open opportunity already holds a ready video.
+    from shorts.models import PostRecord
+    row = p.db.list(status=None, limit=1)[0]
+    p.posts.upsert(PostRecord(row['id'], '{}', status='ready'))
+    result = run_automatic(p, {'generated': [], 'uploaded': [], 'errors': []}, upload=True)
+    assert result['ready_backlog'] >= 1
     build.assert_not_called()
