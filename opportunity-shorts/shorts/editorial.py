@@ -3,20 +3,22 @@ import hashlib
 import re
 from datetime import date, datetime
 
-VERSION = 'unemployer-editorial-4'
+VERSION = 'unemployer-editorial-5'
 HUB_URL = 'https://unemployer.syrupytide17.chatgpt.site'
 
 
 def application_tip(role):
     role = role.casefold()
     choices = [
-        (r'python', 'Application tip: show a Python project and explain what you built yourself.'),
-        (r'sql|data analy', 'Application tip: show how you cleaned data and explained the result of your analysis.'),
-        (r'data scien|machine learning', 'Application tip: explain your model evaluation and the limitations of your dataset.'),
-        (r'software|developer|engineering', 'Application tip: link a relevant project and explain a technical decision you made.'),
-        (r'marketing|social media|content', 'Application tip: share a relevant writing or campaign sample and explain the intended audience.'),
-        (r'design|ui|ux', 'Application tip: show a case study that explains your design choices, not just the final screens.'),
-        (r'finance|account|business', 'Application tip: show a relevant analysis and explain how you checked your work.'),
+        (r'\bpython\b', 'Application tip: show a Python project and explain what you built yourself.'),
+        (r'\bsql\b|\bdata analy', 'Application tip: show how you cleaned data and explained the result of your analysis.'),
+        (r'\bdata scien|\bmachine learning\b|\b(?:ai|ml)\b', 'Application tip: explain your model evaluation and the limitations of your dataset.'),
+        (r'\bsoftware\b|\bdeveloper\b|\bengineer', 'Application tip: link a relevant project and explain a technical decision you made.'),
+        (r'\bmarketing\b|\bsocial media\b|\bcontent\b', 'Application tip: share a relevant writing or campaign sample and explain the intended audience.'),
+        (r'\btalent\b|\brecruit|\bhr\b|\bhuman resources\b', 'Application tip: describe one time you organised people, and how you kept everyone informed.'),
+        (r'\bsales\b|\bbusiness development\b', 'Application tip: describe one time you persuaded someone, and what you said.'),
+        (r'\bdesign|\bui\b|\bux\b', 'Application tip: show a case study that explains your design choices, not just the final screens.'),
+        (r'\bfinanc|\baccount|\bbusiness\b', 'Application tip: show a relevant analysis and explain how you checked your work.'),
     ]
     return next((tip for pattern, tip in choices if re.search(pattern, role)),
                 'Application tip: match your strongest project or experience to the responsibilities in the listing.')
@@ -41,9 +43,11 @@ def evidence_panel(card, checked_at=''):
     text = re.sub(r'\s+', ' ', text).strip()
     match = re.search(r'\b(?:you will|you.ll|responsibilities|what you.ll do|develop|build|analyze|analyse|design|collaborate|support)\b', text, re.I)
     start = match.start() if match else 0
-    excerpt = text[start:start + 190]
-    if len(text) > start + 190:
-        excerpt = excerpt.rsplit(' ', 1)[0].rstrip(' -') + '…'
+    excerpt = text[start:start + 130]
+    if len(text) > start + 130:
+        # Prefer ending on a whole sentence over trailing off mid-thought.
+        whole = excerpt.rfind('. ')
+        excerpt = excerpt[:whole + 1] if whole >= 50 else excerpt.rsplit(' ', 1)[0].rstrip(' -') + '…'
     glossary = [
         (r'\bapis?\b|\brest\b', 'An API lets different applications exchange information.'),
         (r'\bsql\b', 'SQL helps you ask questions of data stored in tables.'),
@@ -83,6 +87,7 @@ def display_pay(stipend):
     text = re.sub(r'\u20b9\s+', '\u20b9', text)
     text = re.sub(r'\s*/\s*month(?:ly)?\b|\s+per month\b', '/month', text, flags=re.I)
     text = re.sub(r'(\d)\s*-\s*(\d)', lambda m: m.group(1) + '\u2013' + m.group(2), text)
+    text = re.sub(r'(?<![\d,.])\d{4,}(?![\d,])', lambda m: format(int(m.group()), ','), text)
     return re.sub(r'\s+', ' ', text).strip()
 
 
@@ -174,13 +179,14 @@ def video_title(card):
     due = deadline_phrase(card)
     candidates = []
     if paid:
-        candidates.append('{0} | {1} at {2}'.format(stipend, role, company))
+        candidates.append('{0} at {1} | {2}'.format(role, company, display_pay(stipend)))
     if due:
         candidates.append('{0} is hiring: {1} | Apply by {2}'.format(company, role, due))
     if card.get('is_remote'):
         candidates.append('{0} is hiring: {1} | Remote'.format(company, role))
     candidates.append('{0} is hiring: {1}'.format(company, role))
-    order = hook_variant(card) % len(candidates)
+    # Pay is the strongest reason to tap, so a paid role always leads with it.
+    order = 0 if paid else hook_variant(card) % len(candidates)
     candidates = candidates[order:] + candidates[:order]
     for title in candidates:
         if len(title) <= 100:

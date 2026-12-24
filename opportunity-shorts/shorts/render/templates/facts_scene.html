@@ -1,6 +1,6 @@
 {% extends "base.html" %}{% block content %}
-{% if location %}<section class="geo entrance"><div class="radar"><i></i><b></b></div><div class="geo-label"><small>Work location</small><h2>{{ location }}</h2></div></section>{% endif %}
-{% if stipend %}<section class="pay entrance"><small>Listed compensation</small><div class="pay-window"><strong>{{ cover_amount }}</strong></div>{% if cover_period %}<span>{{ cover_period }}</span>{% endif %}</section>{% endif %}
-{% if eligibility %}<section class="criteria entrance"><small>Eligibility</small><p>{{ eligibility }}</p></section>{% endif %}
-{% if not location and not stipend and not eligibility %}<p>See the source listing for role details.</p>{% endif %}
+{% if stipend %}<section class="slab slam"><div class="cap">Listed pay</div><div class="pay-amount" data-fit>{{ cover_amount }}</div>{% if cover_period %}<div class="pay-period">{{ cover_period }}</div>{% endif %}</section>{% endif %}
+{% if location %}<section class="in d1"><div class="small">Where</div><h2 data-fit>{{ location }}</h2></section>{% endif %}
+{% if eligibility %}<section class="in d2"><div class="small">Who can apply</div><div class="quote" data-fit style="font-size:68px">{{ eligibility }}</div></section>{% endif %}
+{% if not stipend %}<div class="small in d2">Pay is not disclosed in this listing.</div>{% endif %}
 {% endblock %}

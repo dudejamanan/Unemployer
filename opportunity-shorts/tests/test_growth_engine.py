@@ -184,22 +184,144 @@ def test_spoken_pay_reads_every_listing_format_naturally():
     assert spoken_pay('Rs 12000 per month') == '12000 rupees per month'
 
 
-def test_line_starts_follow_the_spoken_words():
-    from shorts.growth.content import line_starts
-    lines = ['Three paid roles today.', 'Number 1: Data Intern.', 'Number 2: Web Intern.', 'Check eligibility.']
-    words = []
-    t = 0.0
-    for word in ' '.join(lines).split():
-        words.append({'word': word.strip('.:'), 'start': t, 'end': t + 0.3})
-        t += 0.4
-    assert [round(s, 2) for s in line_starts(lines, words)] == [0.0, 1.6, 3.2, 4.8]
-    assert line_starts(lines, words[:5]) is None  # cannot align, so caller keeps defaults
+def test_scene_starts_follow_the_spoken_words():
+    from shorts.growth.content import scene_starts
+    lines = ['Three paid roles today.', 'Number 1: Data Intern, paying 15,000 rupees.', 'Screenshot this.']
+    words = [{'word': w, 'start': i * 0.4, 'end': i * 0.4 + 0.3} for i, w in enumerate(' '.join(lines).split())]
+    plan = [{'at': [0, 0]}, {'at': [1, 0]}, {'at': [1, 5]}, {'at': [2, 0]}]
+    assert [round(s, 2) for s in scene_starts(plan, lines, words)] == [0.0, 1.6, 3.6, 4.4]
+    assert scene_starts(plan, lines, words[:5]) is None  # cannot align, so caller keeps defaults
+    assert scene_starts([{}, {'at': [1, 0]}], lines, words) is None
+
+
+def test_listing_scenes_cut_on_their_own_sentence():
+    from shorts.pipeline import scene_starts
+    lines = ['A b c.', 'D e.', 'F g h.', 'Tip one two.', 'Ask me.', 'Copy the link.']
+    words = [{'start': float(i)} for i in range(16)]
+    assert scene_starts(lines, words) == [0.0, 3.0, 5.0, 8.0, 11.0]
+    assert scene_starts(lines, words[:-1]) is None
+    assert scene_starts(lines[:3], words[:8]) is None
+
+
+def test_word_times_come_from_the_voice_engine():
+    from shorts.tts import align_tokens
+    text = 'Pays 15,000 rupees. Apply now'
+    tokens = [['Pays', 0.2, 0.5], ['15,000', 0.5, 1.4], ['rupees', 1.4, 1.8], ['.', 1.8, 2.3],
+              ['Apply', 2.4, 2.7], ['now', 2.7, 3.0]]
+    timed = align_tokens(text, tokens, 3.2)
+    assert [t['word'] for t in timed] == text.split()
+    assert [t['start'] for t in timed] == [0.2, 0.5, 1.4, 2.4, 2.7]
+    assert timed[2]['end'] == 1.8  # The pause after a full stop is not part of the word.
+    assert align_tokens(text, tokens[:2], 3.2) is None
+
+
+def test_full_queue_still_publishes_a_ready_video(pipeline, monkeypatch):
+    """Regression: eight ready videos once blocked every upload, including their own."""
+    from unittest.mock import Mock
+    from shorts.scheduler import run_automatic
+    from shorts.models import PostRecord
+    _seed(pipeline, [('Software Intern', 'Alpha', 'Remote', 'INR 40,000 per month'),
+                     ('Data Intern', 'Beta', 'Remote', 'INR 15,000 per month')])
+    ready = next(r for r in pipeline.db.list(status=None, limit=9) if r['company'] == 'Beta')
+    pipeline.posts.upsert(PostRecord(ready['id'], '{}', status='ready'))
+    pipeline.settings['automation'].update(enabled=True, publishing_mode='immediate', max_ready_backlog=1,
+                                           quiet_hours_ist='', min_upload_interval_minutes=0)
+    pipeline.settings['llm']['provider'] = 'template'
+    monkeypatch.setattr('shorts.upload.youtube_service', Mock())
+    monkeypatch.setattr('shorts.upload.reconcile_pending', Mock(return_value=[]))
+    build, upload = Mock(), Mock(return_value='yt1')
+    monkeypatch.setattr(pipeline, 'build', build)
+    monkeypatch.setattr(pipeline, 'upload', upload)
+    result = run_automatic(pipeline, {'generated': [], 'uploaded': [], 'errors': []}, upload=True)
+    assert result['uploaded'] == ['yt1']
+    # Only the waiting video is touched; a full queue still starts nothing new.
+    build.assert_called_once_with(ready['id'])
+
+
+def test_one_employer_cannot_fill_the_queue(pipeline, monkeypatch):
+    from unittest.mock import Mock
+    from shorts.scheduler import run_automatic
+    from shorts.models import PostRecord
+    _seed(pipeline, [('Role A', 'Paytm', 'Noida', ''), ('Role B', 'Paytm Payments', 'Noida', ''),
+                     ('Data Intern', 'Beta', 'Remote', 'INR 15,000 per month')])
+    for row in pipeline.db.list(status=None, limit=9):
+        if row['company'].startswith('Paytm'):
+            pipeline.posts.upsert(PostRecord(row['id'], '{}', status='ready'))
+    pipeline.settings['growth'] = {'enabled': True, 'diversity': {'company_hours': 72, 'role_hours': 72}}
+    pipeline.settings['automation'].update(enabled=True, publishing_mode='immediate', max_ready_backlog=2,
+                                           quiet_hours_ist='', min_upload_interval_minutes=0)
+    pipeline.settings['llm']['provider'] = 'template'
+    build = Mock()
+    monkeypatch.setattr(pipeline, 'build', build)
+    result = run_automatic(pipeline, {'generated': [], 'uploaded': [], 'errors': []}, upload=False)
+    assert result['ready_backlog'] == 1
+    assert 'Beta' in {pipeline.db.get(c.args[0])['company'] for c in build.call_args_list}
+
+
+def test_news_headline_emphasis_is_the_product_name():
+    from shorts.growth.technews import emphasis
+    assert emphasis('GPT-Live-1.2 with full-duplex video') == 'GPT-Live-1.2'
+    assert emphasis('Gemini 4 Hydrogen') == 'Gemini 4'
+    assert emphasis('Tool Retrieval in the Gemini API') == 'Tool Retrieval'
+
+
+def test_top_pay_claim_needs_the_highest_ceiling_too(pipeline):
+    from shorts.growth.workflow import create_roundup
+    _seed(pipeline, [('Software Intern', 'Alpha', 'Remote', 'INR 10,000-50,000 per month'),
+                     ('Data Intern', 'Beta', 'Remote', 'INR 15,000 per month'),
+                     ('Web Developer Intern', 'Gamma', 'Remote', 'INR 20,000 per month')])
+    row = pipeline.posts.conn.execute('SELECT script FROM content_items WHERE id=?', (create_roundup(pipeline),)).fetchone()
+    assert 'pays the most' not in json.loads(row['script'])['hook']
+
+
+# ------------------------------------------------------------------ playbooks
+
+def test_playbooks_are_complete_and_make_no_numeric_claims():
+    import re
+    from shorts.growth.playbooks import library, compose
+    entries = library()
+    assert len(entries) >= 8 and len({e['id'] for e in entries}) == len(entries)
+    for entry in entries:
+        script, scenes = compose(entry)
+        assert len(script.title) <= 100
+        assert 40 <= len(' '.join(l.text for l in script.voiceover_lines).split()) <= 90, entry['id']
+        assert not re.search(r'%|per ?cent|\bstudies\b|recruiters (?:spend|reject)', json.dumps(entry), re.I)
+        assert all(s['at'][0] < len(script.voiceover_lines) for s in scenes)
+        assert scenes[-1]['rows'] == [s['show'] for s in entry['steps']]
+
+
+def test_playbook_is_drafted_once_and_rejects_edits(pipeline):
+    from shorts.growth import playbooks, content
+    pipeline.settings['growth'] = {'enabled': True, 'playbooks': {'enabled': True}}
+    content_id = playbooks.create(pipeline)
+    assert content_id and playbooks.create(pipeline) is None  # one waits at a time
+    conn = pipeline.posts.conn
+    fetch = lambda: conn.execute('SELECT * FROM content_items WHERE id=?', (content_id,)).fetchone()
+    assert content.validate_ready(conn, fetch(), {})
+    script = json.loads(fetch()['script'])
+    script['title'] = 'Guaranteed job in 7 days'
+    conn.execute('UPDATE content_items SET script=? WHERE id=?', (json.dumps(script), content_id))
+    with pytest.raises(ValueError, match='Playbook script changed'):
+        content.validate_ready(conn, fetch(), {})
+
+
+def test_application_tip_matches_whole_words_only():
+    from shorts.editorial import application_tip
+    assert 'design choices' not in application_tip('Talent Acquisition Intern')  # "acq-ui-sition"
+    assert 'design choices' in application_tip('UI Intern')
+
+
+def test_news_is_ranked_by_what_students_care_about():
+    from shorts.growth.technews import interest
+    free = {'title': 'Gemini is now free for students in India', 'summary': ''}
+    dull = {'title': 'New governance controls for enterprise customers', 'summary': ''}
+    assert interest(free) > interest(dull)
 
 
 def test_display_pay_is_compact_on_screen():
     from shorts.editorial import display_pay
-    assert display_pay('INR 32000-32000 / monthly') == '₹32000/month'
-    assert display_pay('INR 20000-40000 / monthly') == '₹20000–40000/month'
+    assert display_pay('INR 32000-32000 / monthly') == '₹32,000/month'
+    assert display_pay('INR 20000-40000 / monthly') == '₹20,000–40,000/month'
     assert display_pay('Rs. 8,000 per month') == '₹8,000/month'
 
 

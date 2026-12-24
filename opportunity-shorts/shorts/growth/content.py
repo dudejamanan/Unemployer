@@ -106,6 +106,9 @@ def validate_ready(conn,item,cfg):
     elif item['format']=='tech_news':
         from .technews import validate as validate_news
         validate_news(conn,item)
+    elif item['format']=='playbook':
+        from .playbooks import validate as validate_playbook
+        validate_playbook(conn,item)
     elif item['format']=='weekly_roundup':
         from ..pipeline import fact_digest
         from collector.db import row_to_card
@@ -122,6 +125,23 @@ def validate_ready(conn,item,cfg):
     return True
 
 
+# One colour per series, so a returning viewer knows the format before reading a word.
+ACCENTS={'weekly_roundup':'#79efbc','tech_news':'#6fc8ff','playbook':'#ffd166','career_guide':'#79efbc'}
+
+
+def scene_starts(plan,lines,word_timestamps):
+    """Start times from each scene's 'at': [line, word], or None when it cannot be trusted."""
+    counts=[len(line.split()) for line in lines]
+    if len(word_timestamps)!=sum(counts) or not all('at' in scene for scene in plan):return None
+    starts=[]
+    for scene in plan:
+        line,word=scene['at'];index=sum(counts[:line])+word
+        if index>=len(word_timestamps):return None
+        starts.append(float(word_timestamps[index]['start']))
+    starts[0]=0.0
+    return starts if all(b>a for a,b in zip(starts,starts[1:])) else None
+
+
 def build(conn,content_id,settings,cfg):
     from ..tts import generate_tts
     from ..render.render_scenes import render_scene,_get_theme
@@ -136,18 +156,19 @@ def build(conn,content_id,settings,cfg):
     plan=json.loads(topic['scene_plan']) if topic else json.loads(item['opportunity_ids'])
     if item['format']=='weekly_roundup':plan=roundup_scenes(conn,item)
     audio=asyncio.run(generate_tts(' '.join(l.text for l in script.voiceover_lines),settings['voices']['male'],settings))
-    render_settings={**settings,'assembly':{**settings['assembly'],'max_duration':settings.get('growth',{}).get('guide_max_duration_seconds',60)}}
-    if item['format']=='weekly_roundup':
-        # Title, one scene per numbered item, then the closing scene: cut on the
-        # first word of each so "Number 2" is on screen while it is being read.
-        lines=[l.text for l in script.voiceover_lines]
-        starts=line_starts(lines,audio.word_timestamps)
-        if starts and len(starts)>=len(plan):
-            render_settings['assembly']['scene_starts']=starts[:len(plan)]
+    accent=ACCENTS.get(item['format'],'#79efbc')
+    # Short is fine here: a tight 15-25s Short is watched to the end more often.
+    render_settings={**settings,'assembly':{**settings['assembly'],'accent':accent,'min_duration':10,'max_duration':settings.get('growth',{}).get('guide_max_duration_seconds',60)},
+                     'captions':{**settings['captions'],'accent':accent}}
+    starts=scene_starts(plan,[l.text for l in script.voiceover_lines],audio.word_timestamps)
+    if starts:
+        # Cut on the exact word each card belongs to.
+        render_settings['assembly']['scene_starts']=starts
+        render_settings['assembly']['reveal_times']=[t for t,s in zip(starts,plan) if s.get('revealed')]
     scenes=[]
     for i,scene in enumerate(plan):
         path=folder/f'scene-{i:02d}.png'
-        render_scene('guide',script,_get_theme(settings,0),path,settings={**render_settings,'enrichment':scene})
+        render_scene('guide',script,{**_get_theme(settings,0),'accent':accent},path,settings={**render_settings,'enrichment':scene})
         scenes.append(path)
     import shutil
     shutil.copy2(scenes[0],folder/'thumbnail.png')
@@ -157,24 +178,23 @@ def build(conn,content_id,settings,cfg):
     return str(video)
 
 
-def line_starts(lines,word_timestamps):
-    """When each line's first word is spoken, or None if the words cannot be aligned."""
-    import re
-    norm=lambda w:re.sub(r'[^a-z0-9]','',str(w).lower())
-    starts=[0.0];pos=0
-    for line in lines[1:]:
-        first=norm(line.split()[0]) if line.split() else ''
-        found=next((j for j in range(pos,len(word_timestamps)) if norm(word_timestamps[j].get('word'))==first),None)
-        if found is None:return None
-        starts.append(float(word_timestamps[found]['start']));pos=found+1
-    return starts
-
-
 def roundup_scenes(conn,item):
-    scenes=[{'heading':item['title'],'body':'Compare the fit, then apply through the original source.','label':'TODAY’S TOP 3'}]
-    for n,id in enumerate(json.loads(item['opportunity_ids']),1):
-        r=conn.execute('SELECT * FROM opportunities WHERE id=?',(id,)).fetchone()
-        from ..editorial import display_pay
-        scenes.append({'heading':r['title'],'body':r['company']+' · '+r['location']+' · '+(display_pay(r['stipend_text']) or 'Compensation not disclosed'),'label':'NUMBER '+str(n)})
-    scenes.append({'heading':'Check eligibility before applying','body':'Source links are in the description. No selection guarantees.','label':'YOUR NEXT STEP'})
+    """Cover, then each role with its pay hidden until the narrator says it, then a recap."""
+    from ..render.render_scenes import cover_compensation
+    from ..editorial import display_pay
+    ids=json.loads(item['opportunity_ids'])
+    rows=[conn.execute('SELECT * FROM opportunities WHERE id=?',(id,)).fetchone() for id in ids]
+    title=item['title'].split(' up to ')[0]
+    mark=next((m for m in ('remote','tech','best paid') if m in title),'')
+    scenes=[{'kind':'list_cover','label':'TOP 3 TODAY','heading':title,'mark':mark,'rows':[r['title'] for r in rows],'at':[0,0]}]
+    for n,r in enumerate(rows,1):
+        amount,period=cover_compensation(r['stipend_text'])
+        scene={'kind':'list_item','label':f'{n} OF {len(rows)}','number':n,'total':len(rows),'heading':r['title'],
+               'company':r['company'],'location':r['location'],'pay_amount':amount,'pay_period':period}
+        # "Number 1: <title> at <company>, paying <amount>": reveal on the amount itself.
+        spoken=len(('Number '+str(n)+': '+r['title']+' at '+r['company']+', paying').split())
+        scenes+=[{**scene,'revealed':False,'at':[n,0]},{**scene,'revealed':True,'at':[n,spoken]}]
+    scenes.append({'kind':'list_recap','label':'SCREENSHOT THIS','heading':'Which one is yours?','mark':'yours?',
+                   'rows':[{'title':r['title'],'company':r['company'],'pay':display_pay(r['stipend_text']) or 'Pay not disclosed'} for r in rows],
+                   'at':[len(rows)+1,0]})
     return scenes

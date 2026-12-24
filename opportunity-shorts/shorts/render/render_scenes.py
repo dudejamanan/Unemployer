@@ -56,9 +56,28 @@ def cover_compensation(text):
         return text or '', ''
     qualifier, low, high, period = match.groups()
     amount = ('Up to ' if qualifier else '') + '₹' + format(Decimal(low.replace(',', '')), ',')
-    if high:
+    if high and high != low:
         amount += '–' + format(Decimal(high.replace(',', '')), ',')
     return amount, 'per month' if period.lower() in ('month', 'monthly') else 'per year'
+
+
+# Shrink only marked text, only as far as needed, so short copy fills the frame and a
+# long listing title still fits.
+FIT_SCRIPT = """() => {
+    const main = document.querySelector('main');
+    if (!main) return true;
+    const over = () => main.scrollHeight > main.clientHeight || main.scrollWidth > main.clientWidth;
+    const wide = e => e.scrollWidth > e.clientWidth + 1;
+    const items = [...document.querySelectorAll('[data-fit]')];
+    const size = e => parseFloat(getComputedStyle(e).fontSize);
+    for (const e of items) while (wide(e) && size(e) > 44) e.style.fontSize = (size(e) - 4) + 'px';
+    for (let i = 0; i < 80 && over(); i++) {
+        const largest = items.filter(e => size(e) > 44).sort((a, b) => size(b) - size(a))[0];
+        if (!largest) break;
+        largest.style.fontSize = (size(largest) - 4) + 'px';
+    }
+    return !over();
+}"""
 
 
 def render_scene(
@@ -104,8 +123,7 @@ def render_scene(
     context = {
         'brand_logo': 'data:image/png;base64,' + base64.b64encode(logo_path.read_bytes()).decode('ascii') if logo_path.exists() else '',
         'application_tip': application_tip(script.on_screen.role).removeprefix('Application tip: '),
-        'scene_label': {'hook': 'THE OPPORTUNITY', 'facts': 'IS THIS FOR YOU?', 'role': 'INSIDE THE ROLE', 'deadline': 'APPLY SMARTER', 'cta': 'YOUR NEXT STEP'}.get(scene_type,'CAREER GUIDE'),
-        **settings.get('enrichment', {}),
+        'scene_label': {'hook': 'NOW HIRING', 'facts': 'THE DETAILS', 'role': 'THE WORK', 'deadline': 'PRO TIP', 'cta': 'YOUR TURN'}.get(scene_type,'CAREER GUIDE'),
         "company": script.on_screen.company,
         "role": script.on_screen.role,
         "location": script.on_screen.location,
@@ -120,6 +138,7 @@ def render_scene(
         "promoted": 'Promoted listing' in script.description.splitlines(),
         "domain": _extract_domain(apply_url) if apply_url else "",
         **theme,
+        **settings.get('enrichment', {}),
     }
 
     # Render HTML
@@ -137,17 +156,15 @@ def render_scene(
         page = browser.new_page(viewport={"width": 1080, "height": 1920})
         page.set_content(html_content)
         page.evaluate("document.fonts.ready")
-        fits = page.evaluate("""() => {
-            const main = document.querySelector('main');
-            return !main || (main.scrollHeight <= main.clientHeight && main.scrollWidth <= main.clientWidth);
-        }""")
+        page.evaluate("document.getAnimations().forEach(a => a.finish())")
+        fits = page.evaluate(FIT_SCRIPT)
         if not fits:
             browser.close()
             raise ValueError('Scene text exceeds the safe area; shorten listing text before rendering')
         if scene_type in {"facts", "role", "deadline", "cta", "guide"}:
             frames = Path(output_path).with_suffix(".motion")
             frames.mkdir(exist_ok=True)
-            page.evaluate("document.getAnimations().forEach(a => a.pause())")
+            page.evaluate("document.getAnimations().forEach(a => { a.currentTime = 0; a.pause(); })")
             for index in range(18):
                 page.evaluate("(ms) => document.getAnimations().forEach(a => a.currentTime = ms)", index * 40)
                 page.screenshot(path=str(frames / f"{index:02d}.png"))

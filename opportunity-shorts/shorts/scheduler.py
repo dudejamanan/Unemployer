@@ -219,12 +219,20 @@ def run_automatic(pipeline, result, upload=False, manual_export=False):
         return checked >= now - timedelta(hours=source_age_limit)
 
     # Count only a backlog that could still upload; stale ready videos are dead weight.
-    ready_backlog = sum(1 for record in pipeline.posts.conn.execute(
-        'SELECT o.last_seen_at, o.is_open, o.deadline FROM posts p '
-        "JOIN opportunities o ON o.id=p.opportunity_id WHERE p.status='ready'")
-        if still_publishable(record))
+    # One employer counts once: the diversity rule holds back its other videos for days,
+    # so eight roles at one company are a queue of one, not a full queue.
+    from .growth.policy import diverse, employer_key
+    growth_enabled = pipeline.settings.get('growth', {}).get('enabled')
+    ready_employers = {employer_key(record['company']) for record in pipeline.posts.conn.execute(
+        "SELECT o.* FROM posts p JOIN opportunities o ON o.id=p.opportunity_id WHERE p.status='ready'").fetchall()
+        if still_publishable(record) and (
+            not growth_enabled or diverse(pipeline.posts.conn, record, 'youtube', pipeline.settings, now))}
+    ready_backlog = len(ready_employers)
     result['ready_backlog'] = ready_backlog
-    if ready_backlog >= int(pipeline.settings['automation'].get('max_ready_backlog', 8)):
+    # A full queue stops new builds, never uploads: in immediate mode the loop below is
+    # also what publishes ready videos, so returning here would deadlock the channel.
+    queue_full = ready_backlog >= int(pipeline.settings['automation'].get('max_ready_backlog', 8))
+    if queue_full and not (immediate and publishable):
         return result
     maximum = int(pipeline.settings['automation']['max_builds_per_run'])
     queued = pipeline.posts.conn.execute('SELECT COUNT(*) FROM schedules').fetchone()[0]
@@ -261,6 +269,9 @@ def run_automatic(pipeline, result, upload=False, manual_export=False):
                 continue
         if post and post.status in ('uploading', 'posted'):
             continue
+        if not (post and post.status == 'ready') and (
+                queue_full or (growth_enabled and employer_key(row['company']) in ready_employers)):
+            continue
         if not immediate and pipeline.posts.conn.execute('SELECT 1 FROM schedules WHERE opportunity_id=?', (row['id'],)).fetchone():
             continue
         role_key = (row['company'].lower(), row['title'].lower())
@@ -291,6 +302,7 @@ def run_automatic(pipeline, result, upload=False, manual_export=False):
                 schedule(pipeline, row['id'], timestamp.isoformat())
             occupied.add(timestamp.isoformat())
             used_roles.add(role_key)
+            ready_employers.add(employer_key(row['company']))
             result['generated'].append(row['id'])
             if immediate and publishable:
                 try:

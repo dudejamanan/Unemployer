@@ -133,6 +133,62 @@ def _is_transient(exc) -> bool:
     return bool(TRANSIENT_RE.search(str(exc)))
 
 
+# Runs inside the Audaxity environment. Kokoro reports when it speaks each token, which
+# the shared engine's bytes-only helper discards; captions and cuts need those times.
+KOKORO_PROGRAM = '''
+import json, sys
+import numpy, soundfile
+from app.services.lecture_voice_service import KokoroEngine, KOKORO_LANGUAGES, SAMPLE_RATE
+text = sys.stdin.buffer.read().decode("utf-8")
+pipeline = KokoroEngine().pipeline(KOKORO_LANGUAGES[sys.argv[3]])
+chunks, tokens, offset = [], [], 0.0
+for result in pipeline(text, voice=sys.argv[4], speed=float(sys.argv[5])):
+    audio = numpy.asarray(result.audio, dtype="float32")
+    for token in result.tokens or []:
+        if token.start_ts is not None and token.end_ts is not None:
+            tokens.append([token.text, offset + float(token.start_ts), offset + float(token.end_ts)])
+    chunks.append(audio)
+    offset += len(audio) / SAMPLE_RATE
+soundfile.write(sys.argv[1], numpy.concatenate(chunks), SAMPLE_RATE)
+open(sys.argv[2], "w", encoding="utf-8").write(json.dumps(tokens))
+'''
+
+
+def align_tokens(text, tokens, duration):
+    """Exactly one timestamp per whitespace word, from the engine's own token times.
+
+    Returns None when too few words were matched to trust the alignment.
+    """
+    words = [(m.group(), m.start(), m.end()) for m in re.finditer(r'\S+', text)]
+    spans, cursor = [], 0
+    for token, start, end in tokens:
+        token = str(token).strip()
+        found = text.find(token, cursor) if token else -1
+        if found < 0 or found - cursor > 40:
+            continue
+        spans.append((found, found + len(token), float(start), float(end)))
+        cursor = found + len(token)
+    times = []
+    for _, left, right in words:
+        # Punctuation tokens carry the pause after a word; they must not stretch it.
+        inside = [s for s in spans if s[0] < right and s[1] > left and re.search(r'\w', text[s[0]:s[1]])]
+        times.append((inside[0][2], inside[-1][3]) if inside else None)
+    if not words or sum(t is not None for t in times) < 0.8 * len(words):
+        return None
+    result, previous = [], 0.0
+    for index, (word, _, _) in enumerate(words):
+        if times[index]:
+            start, end = times[index]
+        else:
+            following = next((t[0] for t in times[index + 1:] if t), duration)
+            start, end = previous, following
+        start = max(previous, min(start, duration))
+        end = max(start, min(end, duration))
+        result.append({"word": word, "start": start, "end": end})
+        previous = end
+    return result
+
+
 def _generate_with_audaxity(text, settings, cache_dir, use_cache):
     from tempfile import TemporaryDirectory
     from .assemble import _get_audio_duration
@@ -144,20 +200,18 @@ def _generate_with_audaxity(text, settings, cache_dir, use_cache):
         raise RuntimeError(f"Audaxity Python environment missing: {python}")
     language = cfg.get("language", "en-US")
     voice = cfg.get("voice", "af_heart")
-    key = _get_cache_key(text, f"audaxity-kokoro-v1|{root}|{language}|{voice}")
+    speed = float(cfg.get("speed", 1.0))
+    key = _get_cache_key(text, f"audaxity-kokoro-v2|{root}|{language}|{voice}|{speed}")
     audio = cache_dir / f"{key}.mp3"
-    if not use_cache or not audio.is_file():
-        program = (
-            "import sys; from pathlib import Path; "
-            "from app.services.lecture_voice_service import KokoroEngine; "
-            "Path(sys.argv[1]).write_bytes(KokoroEngine().synthesize("
-            "sys.stdin.buffer.read().decode('utf-8'), sys.argv[2], sys.argv[3]))"
-        )
+    metadata = cache_dir / f"{key}.json"
+    if not use_cache or not audio.is_file() or not metadata.is_file():
         with TemporaryDirectory(dir=cache_dir) as directory:
             wav = Path(directory) / "narration.wav"
             mp3 = wav.with_suffix(".mp3")
+            token_file = wav.with_suffix(".json")
             process = subprocess.run(
-                [str(python), "-c", program, str(wav.resolve()), language, voice],
+                [str(python), "-c", KOKORO_PROGRAM, str(wav.resolve()), str(token_file.resolve()),
+                 language, voice, str(speed)],
                 input=text.encode("utf-8"), capture_output=True, cwd=root,
                 env={**os.environ, "HF_HUB_OFFLINE": "1"},
                 creationflags=_NO_WINDOW, timeout=int(cfg.get("timeout_seconds", 180)),
@@ -172,8 +226,14 @@ def _generate_with_audaxity(text, settings, cache_dir, use_cache):
             )
             _get_audio_duration(mp3)
             mp3.replace(audio)
+            metadata.write_text(token_file.read_text(encoding="utf-8") if token_file.is_file() else "[]",
+                                encoding="utf-8")
     duration = _get_audio_duration(audio)
-    return TTSResult(str(audio), duration, _estimate_word_timestamps(text, duration))
+    timestamps = align_tokens(text, json.loads(metadata.read_text(encoding="utf-8")), duration)
+    if timestamps is None:
+        logger.warning("Narration timings could not be aligned; captions use an even estimate")
+        timestamps = _estimate_word_timestamps(text, duration)
+    return TTSResult(str(audio), duration, timestamps)
 
 
 async def generate_tts(

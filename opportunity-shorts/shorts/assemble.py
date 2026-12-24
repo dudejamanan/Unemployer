@@ -75,6 +75,7 @@ def assemble_video(
 
     from .captions import write_captions
     cfg = settings["assembly"]
+    accent = str(cfg.get("accent", "#79efbc")).lstrip("#")
     total_duration = _get_audio_duration(audio_path)
     if not scene_paths:
         raise ValueError("At least one scene is required")
@@ -110,12 +111,9 @@ def assemble_video(
         if frames and duration >= len(frames) * step + 0.04:
             animated_segments.extend((frame, step) for frame in frames)
             duration -= len(frames) * step
-        if len(frames) == 18 and path != scene_paths[-1] and duration > 0.4:
-            exit_frames = frames[2:14:2][::-1]
-            animated_segments.append((path, duration - len(exit_frames) * step))
-            animated_segments.extend((frame, step) for frame in exit_frames)
-        else:
-            animated_segments.append((path, duration))
+        # Cut straight to the next card. Playing the entrance backwards left an empty
+        # frame at every change, which reads as the video ending.
+        animated_segments.append((path, duration))
     segments = animated_segments
     if mascot_enabled:
         from .render.mascot import host_frames
@@ -135,7 +133,7 @@ def assemble_video(
     if mascot_enabled and len(boundaries) > 2:
         # A short accent marks each card change without dimming text or captions.
         cuts = "+".join(f"between(t,{cut:.3f},{cut+0.12:.3f})" for cut in boundaries[1:-1])
-        vf += f",drawbox=x=0:y=0:w=iw:h=7:color=0x6EF2B5:t=fill:enable='{cuts}'"
+        vf += f",drawbox=x=0:y=0:w=iw:h=7:color=0x{accent}:t=fill:enable='{cuts}'"
     if cfg.get("ambient_brand") and any(Path(path).with_suffix(".motion").is_dir() for path in scene_paths):
         # Replace only the flat template backdrop. Text, artwork and cards remain opaque.
         rate = cfg["fps"]
@@ -148,19 +146,26 @@ def assemble_video(
                f"b='39+26*{glow}+10*{points}',scale={w}:{h}:flags=bilinear[ambient];"
                "[ambient][art]overlay=shortest=1")
         # A slim moving rail shows elapsed time above the caption area.
-        vf += (f"[scene];color=c=0x79efbc:s={int(w*.77)//2*2}x4:r={rate}[rail];"
+        vf += (f"[scene];color=c=0x{accent}:s={int(w*.77)//2*2}x4:r={rate}[rail];"
                f"[scene][rail]overlay=x='-{int(w*.77)}+{int(w*.77)}*min(t/{total_duration:.4f},1)':"
                f"y={int(h*.126)}:shortest=1")
     if word_timestamps:
         captions = output_path.with_suffix(".ass")
         write_captions(word_timestamps, captions, settings)
         vf += f",ass=filename='{captions.name}'"
+    sound_bed = None
+    if not music_path and cfg.get("sound_design"):
+        from .soundbed import write_bed
+        sound_bed = output_path.with_suffix(".bed.wav")
+        reveals = [t for t in cfg.get("reveal_times") or [] if t < total_duration]
+        write_bed(sound_bed, total_duration, [c for c in boundaries[1:-1] if c not in reveals], reveals)
+        music_path = sound_bed
     cmd = [_binary("ffmpeg"), "-y", "-f", "concat", "-safe", "0", "-i", str(concat_file),
            "-i", str(Path(audio_path).resolve())]
     if music_path:
         gain = max(-22, min(-18, cfg["music_duck_db"]))
         cmd += ["-stream_loop", "-1", "-i", str(Path(music_path).resolve()),
-                "-filter_complex", f"[1:a]loudnorm=I=-16:TP=-1.5:LRA=11[voice];[2:a]volume={gain}dB[music];[voice][music]amix=inputs=2:duration=first:normalize=0[a]",
+                "-filter_complex", f"[1:a]loudnorm=I=-16:TP=-1.5:LRA=11[voice];[2:a]volume={gain}dB[music];[voice][music]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.89:level=0[a]",
                 "-map", "0:v", "-map", "[a]"]
     else:
         cmd += ["-map", "0:v", "-map", "1:a", "-af", "loudnorm=I=-16:TP=-1.5:LRA=11"]
@@ -180,6 +185,8 @@ def assemble_video(
         if workspace is not None:
             workspace.cleanup()
         concat_file.unlink(missing_ok=True)
+        if sound_bed is not None:
+            sound_bed.unlink(missing_ok=True)
     return output_path
 
 

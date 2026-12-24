@@ -64,7 +64,7 @@ def try_publish(pipeline,platform,service=None,content_id=None):
         service=service or youtube_service(pipeline.settings)
         reconcile_youtube(pipeline,service)
         if not due(conn,pipeline.settings,platform):return {'handled':True,'state':'reconciled'}
-    items=conn.execute("SELECT * FROM content_items WHERE status IN ('ready','published') ORDER BY CASE format WHEN 'weekly_roundup' THEN 0 WHEN 'tech_news' THEN 1 ELSE 2 END,created_at").fetchall()
+    items=conn.execute("SELECT * FROM content_items WHERE status IN ('ready','published') ORDER BY CASE format WHEN 'weekly_roundup' THEN 0 WHEN 'playbook' THEN 1 WHEN 'tech_news' THEN 2 ELSE 3 END,created_at").fetchall()
     for item in items:
         if content_id and item['id']!=content_id:continue
         existing=conn.execute('SELECT * FROM content_deliveries WHERE content_id=? AND platform=?',(item['id'],platform)).fetchone()
@@ -85,6 +85,10 @@ def try_publish(pipeline,platform,service=None,content_id=None):
                 from .workflow import roundup_linkedin_post
                 handle=pipeline.settings['upload'].get('expected_channel_handle','unemployerr')
                 text=roundup_linkedin_post(conn,item,'https://www.youtube.com/@'+handle)
+            elif item['format']=='playbook':
+                from .playbooks import linkedin_post as playbook_post
+                handle=pipeline.settings['upload'].get('expected_channel_handle','unemployerr')
+                text=playbook_post(json.loads(item['evidence_hash']),'https://www.youtube.com/@'+handle)
             else:
                 text=script.title+'\n\n'+'\n\n'.join(l.text for l in script.voiceover_lines[1:])+'\n\n'+script.description.replace('#Shorts','')
             if platform == 'x':

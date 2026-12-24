@@ -1,4 +1,4 @@
 {% extends "base.html" %}{% block content %}
-{% if deadline_badge and deadline_badge != 'Apply soon' %}<section class="datecard entrance"><span class="calendar-mark"></span><div><small>Application deadline</small><h2>{{ deadline_badge | replace('Apply by ', '') }}</h2></div></section>{% endif %}
-<section class="advice entrance"><small>Unemployer application tip</small><p>{{ application_tip }}</p></section>
+{% if deadline_badge and deadline_badge != 'Apply soon' %}<section class="slab slam"><div class="cap">Applications close</div><div class="pay-amount" data-fit>{{ deadline_badge | replace('Apply by ', '') }}</div></section>{% endif %}
+<section class="in d1"><div class="small" style="margin-bottom:16px">Stand out by doing this</div><div class="quote" data-fit>{{ application_tip[:1] | upper }}{{ application_tip[1:] }}</div></section>
 {% endblock %}

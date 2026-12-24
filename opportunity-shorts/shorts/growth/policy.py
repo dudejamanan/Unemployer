@@ -66,6 +66,10 @@ def content_due(conn,item,platform,settings,now=None):
         hours=int((cfg.get('tech_news',{}) or {}).get('every_hours',12))
         row=conn.execute('SELECT MAX(published_at) FROM content_publications WHERE platform=? AND format=?',(platform,item['format'])).fetchone()[0]
         return not row or now-datetime.fromisoformat(row.replace('Z','+00:00'))>=timedelta(hours=hours)
+    elif item['format']=='playbook':
+        hours=int((cfg.get('playbooks',{}) or {}).get('every_hours',20))
+        row=conn.execute('SELECT MAX(published_at) FROM content_publications WHERE platform=? AND format=?',(platform,item['format'])).fetchone()[0]
+        return not row or now-datetime.fromisoformat(row.replace('Z','+00:00'))>=timedelta(hours=hours)
     else:days=int(cfg.get('guide_every_days',2))
     row=conn.execute('SELECT MAX(published_at) FROM content_publications WHERE platform=? AND format=?',(platform,item['format'])).fetchone()[0]
     return not row or now-datetime.fromisoformat(row.replace('Z','+00:00'))>=timedelta(days=days)

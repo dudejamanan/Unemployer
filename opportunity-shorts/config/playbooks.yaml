@@ -1,0 +1,150 @@
+# Evergreen "copy this" Shorts, written by Unemployer. One is published per day, in order.
+#
+# House rules: original advice only. No statistics, no claims about what recruiters or
+# companies do, and no promised outcomes, because nothing here has a source to back it up.
+# Example names and projects are illustrations.
+#
+# say: narration for that card.  show: on-screen text (bubble: true draws a message).
+playbooks:
+  - id: internship-dm
+    title: "Copy this DM to ask for an internship"
+    cover: "Stop sending “any openings?”"
+    mark: "“any openings?”"
+    bad: "Hi sir, any openings?"
+    hook: "Stop sending, any openings? Send these three lines instead."
+    steps:
+      - {heading: "Name their work", show: "Hi Priya, I tried your app. The search is really fast.", bubble: true,
+         say: "Line one. Name something they actually made, so they know this is not a copy paste."}
+      - {heading: "Show your proof", show: "I built something similar. Here’s a 1-minute demo.", bubble: true,
+         say: "Line two. Show one thing you built, with a link they can open in a minute."}
+      - {heading: "Ask one question", show: "Are you taking interns this season?", bubble: true,
+         say: "Line three. Ask one question they can answer with yes or no."}
+    question: "Want the follow-up message?"
+    prompt: "Comment FOLLOW UP"
+    close: "Screenshot this. Want the follow up message too? Comment, follow up."
+    tags: ["#Internship", "#ColdDM", "#CareerTips"]
+
+  - id: tell-me-about-yourself
+    title: "“Tell me about yourself”: a 20-second answer for freshers"
+    cover: "“Tell me about yourself”"
+    mark: "yourself”"
+    bad: "My name is… I am from…"
+    hook: "Tell me about yourself. Do not start with your name and your hometown."
+    steps:
+      - {heading: "Now", show: "I’m a final-year student building web apps.", bubble: true,
+         say: "Start with now. What you study, and what you build."}
+      - {heading: "Proof", show: "Last month I shipped a hostel food-ordering app.", bubble: true,
+         say: "Then proof. One project, and what it does."}
+      - {heading: "Why here", show: "I want to do that for real users, which is this role.", bubble: true,
+         say: "Then why here. Connect that project to this exact role, and stop talking."}
+    question: "Which interview question scares you?"
+    prompt: "Comment it below"
+    close: "Now, proof, why here. Which interview question scares you most? Comment it, and I will script the answer."
+    tags: ["#InterviewTips", "#Freshers", "#Placements"]
+
+  - id: job-scam-check
+    title: "Fake job offer? Check these 3 things first"
+    cover: "This job offer is a trap"
+    mark: "a trap"
+    bad: "Pay ₹999 to confirm your seat"
+    hook: "If a job offer asks you to pay first, stop. Check these three things."
+    steps:
+      - {heading: "Money", show: "They want a fee, a deposit or a “training kit” payment. Walk away.",
+         say: "One. They want a registration fee, a deposit, or a training kit payment. Walk away."}
+      - {heading: "Email", show: "Does the sender’s domain match the company’s real website?",
+         say: "Two. Look at the sender's email. Does the domain match the company's real website?"}
+      - {heading: "Rush", show: "“Pay in one hour or lose the seat.” Find the role on the official careers page first.",
+         say: "Three. They rush you. Find the same role on the official careers page before you reply."}
+    question: "Know someone job hunting?"
+    prompt: "Send them this"
+    close: "Never share an O T P or a bank password for a job. Know someone who is job hunting? Send them this."
+    tags: ["#JobScam", "#Freshers", "#JobSearch"]
+
+  - id: resume-bullet
+    title: "Fix this resume line in 20 seconds"
+    cover: "This resume line says nothing"
+    mark: "says nothing"
+    bad: "Worked on a website"
+    hook: "Worked on a website. That resume line says nothing. Fix it in three steps."
+    steps:
+      - {heading: "What", show: "Built the checkout page",
+         say: "Step one. Say exactly what you built."}
+      - {heading: "How", show: "Built the checkout page in React",
+         say: "Step two. Add the tool you used."}
+      - {heading: "Result", show: "Built the checkout page in React, used by 40 students at our college fest",
+         say: "Step three. Add a real result, even a small one. But only if it is true."}
+    question: "Want yours fixed?"
+    prompt: "Comment one resume line"
+    close: "Drop one line from your resume in the comments, and I will rewrite it."
+    tags: ["#ResumeTips", "#Freshers", "#Placements"]
+
+  - id: no-experience
+    title: "No experience? Do this before you apply"
+    cover: "No experience? Good."
+    mark: "Good."
+    hook: "No experience? Then stop applying for one evening, and do this."
+    steps:
+      - {heading: "Pick a listing", show: "Open one role you really want. Copy its top skill.",
+         say: "One. Open one role you really want, and copy the top skill it asks for."}
+      - {heading: "Build it small", show: "Make one tiny thing with that skill. One evening, one feature.",
+         say: "Two. Build one tiny thing with that skill. One evening. One feature."}
+      - {heading: "Lead with it", show: "Put the link on line one of your resume and your message.",
+         say: "Three. Put that link at the very top of your resume, and in your message."}
+    question: "What role do you want?"
+    prompt: "Comment it for a project idea"
+    close: "Comment the role you want, and I will suggest a project for it."
+    tags: ["#NoExperience", "#Freshers", "#Internship"]
+
+  - id: follow-up-message
+    title: "No reply after applying? Send this follow-up"
+    cover: "Applied. No reply."
+    mark: "No reply."
+    bad: "Sir please check my application"
+    hook: "Applied, and nobody replied? Send this. It takes ten seconds to read."
+    steps:
+      - {heading: "Remind", show: "Hi Arjun, I applied for the Data Intern role last week.", bubble: true,
+         say: "One. Remind them who you are, and which role."}
+      - {heading: "Add something new", show: "Since then I finished this sales dashboard: [link]", bubble: true,
+         say: "Two. Add something new since you applied, like a project."}
+      - {heading: "Make it easy", show: "Is the role still open? A yes or no helps me plan.", bubble: true,
+         say: "Three. Ask if the role is still open. Make it easy to answer."}
+    question: "How many are you waiting on?"
+    prompt: "Comment the number"
+    close: "Save this for later. How many applications are you still waiting on? Comment the number."
+    tags: ["#JobSearch", "#FollowUp", "#CareerTips"]
+
+  - id: questions-for-us
+    title: "“Any questions for us?” Never say no. Ask these 3"
+    cover: "“Any questions for us?”"
+    mark: "for us?”"
+    bad: "No, all good!"
+    hook: "Do you have any questions for us? Do not say no. Ask one of these."
+    steps:
+      - {heading: "The work", show: "What would I work on in my first month?", bubble: true,
+         say: "One. What would I work on in my first month?"}
+      - {heading: "The bar", show: "What does a great intern do here that a good one doesn’t?", bubble: true,
+         say: "Two. What does a great intern do here, that a good one does not?"}
+      - {heading: "The team", show: "Who would I learn from day to day?", bubble: true,
+         say: "Three. Who would I learn from, day to day?"}
+    question: "Which one would you ask?"
+    prompt: "1, 2 or 3?"
+    close: "Screenshot this before your next interview. Which one would you ask? One, two or three?"
+    tags: ["#InterviewTips", "#Placements", "#Freshers"]
+
+  - id: expected-stipend
+    title: "“What stipend do you expect?” Say this"
+    cover: "“What stipend do you expect?”"
+    mark: "expect?”"
+    bad: "Anything is fine, sir"
+    hook: "What stipend do you expect? Please do not say, anything is fine."
+    steps:
+      - {heading: "Ask first", show: "Could you share the range for this role?", bubble: true,
+         say: "First, ask. Could you share the range for this role?"}
+      - {heading: "Give a range", show: "Based on similar listings, I’m looking at X to Y.", bubble: true,
+         say: "If they want your number, give a range, based on similar listings you have actually seen."}
+      - {heading: "Stay open", show: "I’m flexible if the learning is strong.", bubble: true,
+         say: "Then stay open. Say you are flexible, if the learning is strong."}
+    question: "What stipend feels fair to you?"
+    prompt: "Comment your number"
+    close: "What stipend feels fair to you as a fresher? Comment your number."
+    tags: ["#Stipend", "#Internship", "#InterviewTips"]

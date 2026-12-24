@@ -57,12 +57,14 @@ def validate_script(script: ScriptDoc, card: dict):
         except ValueError:
             errors.append('Card deadline must be YYYY-MM-DD')
     # Compare complete numeric tokens, not substrings (e.g. 8000 is not 80000).
-    numbers = lambda value: set(re.findall(r'\d+(?:,\d{3})*(?:\.\d+)?', re.sub(r'https?://[^\s]+', '', value)))
+    # Thousands separators are presentation: 25,000 and 25000 are the same figure.
+    numbers = lambda value: {n.replace(',', '') for n in re.findall(
+        r'\d+(?:,\d{3})*(?:\.\d+)?', re.sub(r'https?://[^\s]+', '', value))}
     unsupported = numbers(text) - numbers(evidence)
     if unsupported:
         errors.append(f'Unsupported numbers: {sorted(unsupported)}')
     for amount in re.findall(r'(?:\b(?:Rs\.?|INR|USD|EUR|GBP)\s*|[₹$€£]\s*)\d[\d,]*(?:\.\d+)?(?:\s*(?:lakh|lpa|k))?', text, re.I):
-        normalize = lambda value: re.sub(r'\s+', '', value).casefold()
+        normalize = lambda value: re.sub(r'inr|rs\.?|₹', '₹', re.sub(r'[\s,]+', '', value).casefold())
         if normalize(amount) not in normalize(card.get('stipend') or ''):
             errors.append(f'Unsupported compensation amount or currency: {amount}')
     for date in extract_dates(text):

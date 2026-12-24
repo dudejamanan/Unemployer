@@ -29,6 +29,21 @@ def fact_digest(card):
          'deadline', 'apply_url', 'description')}, sort_keys=True).encode()).hexdigest()
 
 
+def scene_starts(lines, stamps):
+    """Cut the five listing cards on the sentence each belongs to, or None to use defaults.
+
+    Narration is always: opening, body sentences, tip, comment prompt, link CTA.
+    """
+    counts = [len(line.split()) for line in lines]
+    if len(lines) < 5 or len(stamps) != sum(counts):
+        return None
+    tip = len(lines) - 3
+    first = lambda line: sum(counts[:line])
+    role = first(2) if tip > 2 else first(1) + counts[1] // 2
+    starts = [0.0] + [float(stamps[i]['start']) for i in (first(1), role, first(tip), first(tip + 1))]
+    return starts if all(b > a for a, b in zip(starts, starts[1:])) else None
+
+
 class Pipeline:
     def __init__(self, config_dir=None):
         self.settings = load_shorts_settings(config_dir)
@@ -145,8 +160,11 @@ class Pipeline:
             if music and not Path(music).is_absolute():
                 from collector.config import ROOT
                 music = ROOT / music
+            starts = scene_starts([l.text for l in script.voiceover_lines], audio.word_timestamps)
+            assembly = {**self.settings['assembly'], **({'scene_starts': starts} if starts else {})}
             video = assemble_with_captions(scenes, Path(audio.audio_path), folder / 'video.mp4',
-                                          audio.word_timestamps, music_path=music, settings=self.settings)
+                                          audio.word_timestamps, music_path=music,
+                                          settings={**self.settings, 'assembly': assembly})
             post.video_path = str(video)
             post.status = 'ready' if self.settings['automation']['enabled'] else 'generated'
             (folder / 'script.json').write_text(json.dumps(script.to_dict(), ensure_ascii=False, indent=2), encoding='utf-8')

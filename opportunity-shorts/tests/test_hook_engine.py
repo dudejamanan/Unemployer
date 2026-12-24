@@ -92,7 +92,8 @@ def test_spoken_pay_keeps_the_disclosed_figure():
 
 def test_titles_vary_but_stay_within_the_youtube_limit():
     titles = {video_title({**PAID, 'id': 't%d' % i}) for i in range(24)}
-    assert len(titles) > 1
+    assert titles == {'Data Science Intern at Vortizo AI | ₹25,000/month'}  # Pay always leads.
+    assert len({video_title({**UNPAID, 'id': 'n%d' % i}) for i in range(24)}) > 1
     assert all(len(t) <= 100 for t in titles)
 
 

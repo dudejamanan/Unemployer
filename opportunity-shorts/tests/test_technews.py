@@ -83,13 +83,12 @@ def test_compose_speaks_only_supported_facts():
     # Every number spoken must appear in the announcement itself.
     assert not technews.numbers(spoken) - technews.numbers(item['title'] + ' ' + item['summary'])
     assert 'Gemini 4 Hydrogen' in script.hook
-    assert 45 <= len(spoken.split()) <= 105
-    # The audience asks are present, and the source CTA stays last.
-    assert 'comments' in script.voiceover_lines[-3].text.lower()
-    assert 'subscribe' in script.voiceover_lines[-2].text.lower()
-    assert 'source link' in script.voiceover_lines[-1].text.lower()
+    assert 35 <= len(spoken.split()) <= 105
+    # One closing ask that also credits the source.
+    assert 'comments' in script.voiceover_lines[-1].text.lower()
+    assert 'source is in the description' in script.voiceover_lines[-1].text.lower()
     assert item['link'] in script.description
-    assert len(scenes) == 4
+    assert scenes[0]['kind'] == 'news_cover' and scenes[-1]['kind'] == 'question'
 
 
 def test_compose_refuses_a_sentence_length_headline():
@@ -180,7 +179,7 @@ def test_hiring_news_is_reported_not_announced():
     # An outlet reports; it must never be described as announcing the news.
     assert 'announced' not in script.hook.lower()
     assert evidence['category'] == 'hiring'
-    assert 'hiring shifts' in ' '.join(line.text for line in script.voiceover_lines)
+    assert 'choose what to prepare for' in ' '.join(line.text for line in script.voiceover_lines)
 
 
 def test_career_filter_rejects_general_market_news():
@@ -223,4 +222,4 @@ def test_plain_product_name_still_takes_an_announced_hook():
             'summary': 'A secure way for agents to complete purchases.',
             'category': 'launch'}
     hooks = {technews.headline_hook(item, v) for v in range(3)}
-    assert any('OpenAI announced ChatGPT Wallet' in hook for hook in hooks)
+    assert any('OpenAI just announced ChatGPT Wallet' in hook for hook in hooks)

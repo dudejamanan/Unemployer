@@ -1,8 +1,6 @@
 {% extends "base.html" %}{% block content %}
-<div class="eyebrow">{% if stipend %}LISTED COMPENSATION{% else %}CAREER OPPORTUNITY{% endif %}</div>
-{% if stipend %}<div><div class="cover-pay">{{ cover_amount }}</div>{% if cover_period %}<div class="cover-company">{{ cover_period }}</div>{% endif %}</div>{% endif %}
-<h1 class="cover-role">{{ role }}</h1>
-<div class="cover-company">{{ company }}</div>
-{% if location %}<div class="cover-location">{{ location }}</div>{% endif %}
-{% if not stipend %}<div class="cover-note">Compensation not disclosed</div>{% endif %}
+{% if stipend %}<div class="slab"><div class="cap">This one pays</div><div class="pay-amount" data-fit>{{ cover_amount }}</div>{% if cover_period %}<div class="pay-period">{{ cover_period }}</div>{% endif %}</div>{% endif %}
+<h1 data-fit style="font-size:{{ 104 if stipend else 132 }}px">{{ role }}</h1>
+<div class="sub">at <span class="mark">{{ company }}</span></div>
+{% if location %}<div class="tag">{{ location }}</div>{% endif %}
 {% endblock %}

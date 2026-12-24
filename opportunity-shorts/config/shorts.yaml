@@ -60,6 +60,7 @@ voices:
     root: M:/Audaxity_backend/academic-ai-backend
     language: en-US
     voice: af_heart  # Fixed female narrator for all Shorts
+    speed: 1.08  # Slightly brisk; Shorts lose viewers in slow delivery.
     timeout_seconds: 180
   male: en-IN-PrabhatNeural  # Indian-English male voice
   female: en-IN-NeerjaNeural  # Indian-English female voice
@@ -97,7 +98,8 @@ theme:
 
 assembly:
   mascot_intro: true
-  scene_graphics_revision: 4
+  scene_graphics_revision: 5
+  sound_design: true  # Original synthesised bed, whooshes on cuts, chime on pay reveals.
   ambient_brand: true
   subtle_motion: true
   # Narration now carries a comment prompt and a subscribe ask, so allow a little
@@ -106,6 +108,11 @@ assembly:
   max_duration: 46
 captions:
   highlight_words: true
+  font: "Segoe UI Black"
+  font_size: 86
+  max_words: 3
+  outline: 7
+  margin_side: 90
 
 business:
   contact_email: mananndudeja@gmail.com
@@ -133,6 +140,9 @@ growth:
       - {name: et-tech, publisher: Economic Times Tech, category: hiring, url: "https://economictimes.indiatimes.com/tech/rssfeeds/13357270.cms"}
       - {name: ie-jobs, publisher: The Indian Express, category: hiring, url: "https://indianexpress.com/section/jobs/feed/"}
       - {name: techcrunch, publisher: TechCrunch, category: hiring, url: "https://techcrunch.com/feed/"}
+  playbooks:
+    enabled: true  # Evergreen copy-this Shorts from config/playbooks.yaml.
+    every_hours: 20
   autonomous: true
   research_interval_minutes: 60
   guide_every_days: 2

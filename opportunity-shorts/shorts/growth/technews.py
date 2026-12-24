@@ -33,15 +33,15 @@ DEFAULT_FEEDS = [
 
 WHY_IT_MATTERS = [
     (r'gemini|gpt|claude|llm|model|\bai\b|machine learning',
-     'Why this matters: interviewers now expect you to have actually tried tools like this.'),
+     'If you are job hunting, build one small thing with it, and put that on your resume.'),
     (r'cloud|aws|azure|kubernetes|server|database',
-     'Why this matters: cloud skills appear in most backend and data job descriptions.'),
+     'Learning cloud? Try it on a free project, and write down what you built.'),
     (r'github|developer|sdk|api|open.source|framework',
-     'Why this matters: shipping something with new developer tools is strong portfolio material.'),
+     'Want a portfolio idea? Ship something small with it this week.'),
     (r'chip|gpu|hardware|robot',
-     'Why this matters: hardware shifts decide which engineering roles grow next year.'),
+     'If you want to work in hardware, this is one to read before an interview.'),
 ]
-DEFAULT_WHY = 'Why this matters: following real releases is what makes your resume sound current.'
+DEFAULT_WHY = 'Worth knowing before your next tech interview.'
 
 # Only genuine launches earn a Short; the hook says "announced", so it must be one.
 LAUNCH_RE = re.compile(
@@ -210,13 +210,13 @@ def headline_hook(item, variant=0):
         options = [
             'Big news in tech: {0}.'.format(topic),
             'Straight from {0}: {1}.'.format(publisher, topic),
-            '{0}, from {1}. Here is what it changes.'.format(topic, publisher),
+            '{0}. That is from {1}.'.format(topic, publisher),
         ]
     else:
         options = [
             '{0} just announced {1}.'.format(publisher, topic),
-            'Big news in tech: {0} announced {1}.'.format(publisher, topic),
-            '{0} has announced {1}. Here is what it changes.'.format(publisher, topic),
+            'New from {0}: {1}.'.format(publisher, topic),
+            '{0} just announced {1}. Here is what it does.'.format(publisher, topic),
         ]
     return options[variant % len(options)]
 
@@ -266,6 +266,43 @@ def news_title(item, variant=0):
     return topic[:97] + '...'
 
 
+def emphasis(topic):
+    """The product name at the front of a headline: up to two words, no connectives."""
+    words = topic.split()[:2]
+    if len(words) == 2 and (re.search(r'\d', words[0]) or not words[1][:1].isupper() and not words[1][:1].isdigit()):
+        words = words[:1]
+    return ' '.join(words)
+
+
+def split_sentence(sentence, limit=11):
+    """Split a long line for two cards near a natural pause; the wording is untouched."""
+    words = sentence.split()
+    if len(words) <= limit:
+        return sentence, '', 0
+    middle = len(words) / 2
+    breaks = [i for i in range(3, len(words) - 2) if words[i - 1][-1] in ',;:'
+              or words[i].casefold() in ('and', 'to', 'that', 'with', 'for', 'while', 'so', 'by', 'in', 'which')]
+    at = min(breaks, key=lambda i: abs(i - middle)) if breaks else round(middle)
+    return ' '.join(words[:at]), ' '.join(words[at:]), at
+
+
+# What a student audience in India will stop for, as opposed to what a vendor blog posts.
+INTEREST = [
+    (r'\b(?:chatgpt|gemini|claude|gpt|copilot|whatsapp|instagram|youtube|android|iphone)\b', 4),
+    (r'\b(?:fresher\w*|intern\w*|campus|placement\w*|layoffs?|hiring|salary|jobs?)\b', 4),
+    (r'\b(?:free|students?|india|indian)\b', 3),
+    (r'\b(?:app|video|voice|image|agent|coding|code|search)\b', 2),
+    (r'\b(?:enterprise|partner\w*|customers?|governance|compliance|datacent\w*|region)\b', -3),
+]
+
+
+def interest(item):
+    title = item.get('title', '')
+    summary = item.get('summary', '')[:300]
+    return sum(weight * (2 if re.search(pattern, title, re.I) else 1)
+               for pattern, weight in INTEREST if re.search(pattern, title + ' ' + summary, re.I))
+
+
 def compose(item, variant=0, hub_url=''):
     """Build the script and the evidence record that validation later re-checks."""
     if not is_newsworthy(item):
@@ -277,14 +314,14 @@ def compose(item, variant=0, hub_url=''):
     if not body:
         raise ValueError('Announcement summary is too short to support a script')
     hook = headline_hook(item, variant)
-    why = ('Why this matters: hiring shifts decide which roles are worth preparing for.'
+    why = ('Keep this in mind when you choose what to prepare for.'
            if hiring else why_it_matters(item))
-    tail = ['Would you use this? Tell me in the comments.',
-            'Subscribe for tech and career updates.',
-            'The official source link is in the description.']
+    # One ask, not three: the closing seconds are where viewers leave.
+    question = 'Is this good or bad for freshers?' if hiring else 'Would you use this?'
+    tail = [question + ' Tell me in the comments. The source is in the description.']
     spoken = [hook] + body + [why] + tail
     words = len(' '.join(spoken).split())
-    if not 45 <= words <= 105:
+    if not 35 <= words <= 105:
         raise ValueError('Tech news narration length {0} is unsuitable'.format(words))
     evidence = ' '.join([item['title'], item['summary'], item['publisher']])
     unsupported = numbers(' '.join(spoken)) - numbers(evidence)
@@ -306,12 +343,20 @@ def compose(item, variant=0, hub_url=''):
                                     'Source link in description'),
                        news_title(item, variant), description,
                        ['#TechNews', '#AI', '#Shorts', '#Unemployer'])
-    scenes = [
-        {'heading': subject(item['title']), 'body': 'Announced by ' + item['publisher'], 'label': 'TECH NEWS'},
-        {'heading': 'What was announced', 'body': ' '.join(body), 'label': 'FROM THE ANNOUNCEMENT',
-         'source_title': item['title'], 'source_domain': item['domain'], 'source_date': stamp},
-        {'heading': 'Why it matters', 'body': why, 'label': 'OUR TAKE'},
-        {'heading': 'Check the official source', 'body': CAVEAT, 'label': 'YOUR NEXT STEP'},
+    label = 'HIRING NEWS' if hiring else 'TECH NEWS'
+    topic = subject(item['title'])
+    scenes = [{'kind': 'news_cover', 'label': label, 'publisher': item['publisher'], 'heading': topic,
+               'mark': emphasis(topic), 'at': [0, 0]}]
+    for line, sentence in enumerate(body, 1):
+        first, second, offset = split_sentence(sentence)
+        point = {'kind': 'point', 'label': label, 'source_domain': item['domain'], 'source_date': stamp}
+        scenes.append({**point, 'body': first, 'at': [line, 0]})
+        if second:
+            scenes.append({**point, 'past': first, 'body': second, 'at': [line, offset]})
+    scenes += [
+        {'kind': 'point', 'label': 'OUR TAKE', 'body': why, 'at': [len(body) + 1, 0]},
+        {'kind': 'question', 'label': 'YOUR TURN', 'heading': question, 'mark': question.split()[-1],
+         'body': 'Comment below', 'at': [len(body) + 2, 0]},
     ]
     return script, scenes, {'link': item['link'], 'domain': item['domain'],
                             'publisher': item['publisher'], 'title': item['title'],
@@ -336,7 +381,9 @@ def create(pipeline, config_dir=None):
             errors.append(feed['name'] + ': ' + type(exc).__name__)
     fresh = [c for c in candidates
              if c['published_at'] and c['published_at'] >= cutoff and len(c['summary'].split()) >= 18]
-    fresh.sort(key=lambda c: c['published_at'], reverse=True)
+    # Most interesting first, losing a point every eight hours so news stays news.
+    age = lambda c: (datetime.now(timezone.utc) - c['published_at']).total_seconds() / 3600
+    fresh.sort(key=lambda c: interest(c) - age(c) / 8, reverse=True)
     for item in fresh:
         content_id = 'technews-' + identifier(item['link'])
         if conn.execute('SELECT 1 FROM content_items WHERE id=?', (content_id,)).fetchone():
@@ -389,7 +436,7 @@ def linkedin_post(evidence, hub_url=''):
     hook = spoken[0]
     # Drop the three spoken CTAs; they refer to a video and its description.
     body = [line for line in spoken[1:] if not re.match(
-        r'(?:would you use this|subscribe|the official source link)', line, re.I)]
+        r'(?:would you use this|is this good or bad|subscribe|the official source link)', line, re.I)]
     stamp = evidence.get('published_at') or ''
     parts = [hook, '', '\n'.join(body), '',
              'Source: ' + evidence.get('publisher', '') + (' (' + stamp + ')' if stamp else ''),

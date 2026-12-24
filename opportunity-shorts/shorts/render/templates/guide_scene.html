@@ -1,5 +1,37 @@
 {% extends "base.html" %}{% block content %}
-<div class="eyebrow">{{ label }}</div><h1 class="entrance" style="font-size:64px">{{ heading }}</h1>
-<div class="panel entrance"><p style="font-size:48px">{{ body }}</p></div>
-{% if source_title %}<div class="source-meta">{{ source_title }}<br>{{ source_domain }} · retrieved {{ source_date }}</div>{% endif %}
+{% macro headline(value) %}{% if mark and mark in value %}{{ value.split(mark, 1)[0] }}<span class="mark">{{ mark }}</span>{{ value.split(mark, 1)[1] }}{% else %}{{ value }}{% endif %}{% endmacro %}
+{% if kind == 'list_cover' %}
+<h1 data-fit>{{ headline(heading) }}</h1>
+<div class="list">{% for r in rows %}<div class="item"><b>{{ loop.index }}</b><div class="t" style="font-size:54px">{{ r }}</div></div>{% endfor %}</div>
+{% elif kind == 'list_item' %}
+<div class="row {{ '' if revealed else 'in' }}"><div class="num">{{ number }}</div><div class="dots">{% for i in range(total) %}<i class="{{ 'on' if i < number else '' }}"></i>{% endfor %}</div></div>
+<div class="{{ '' if revealed else 'in d1' }}"><h2 data-fit>{{ heading }}</h2><div class="sub" style="margin-top:20px">at <span class="mark">{{ company }}</span> · {{ location }}</div></div>
+{% if revealed %}<section class="slab reveal slam"><div class="cap">Pays</div><div class="pay-amount" data-fit>{{ pay_amount }}</div><div class="pay-period">{{ pay_period or '&nbsp;' | safe }}</div></section>
+{% else %}<section class="slab reveal locked in d2"><div class="cap">Pays</div><div class="pay-amount">₹ ? ? ?</div><div class="pay-period">&nbsp;</div></section>{% endif %}
+{% elif kind == 'list_recap' %}
+<h2 class="in" data-fit>{{ headline(heading) }}</h2>
+<div class="list in d1">{% for r in rows %}<div class="item"><b>{{ loop.index }}</b><div><div class="t">{{ r.title }}</div><div class="m">{{ r.company }}</div><div class="p">{{ r.pay }}</div></div></div>{% endfor %}</div>
+{% elif kind == 'news_cover' %}
+<div class="tag">{{ publisher }}</div>
+<h1 data-fit>{{ headline(heading) }}</h1>
+{% elif kind == 'point' %}
+<div class="quote {{ '' if past else 'in' }}" data-fit>{% if past %}<span class="past">{{ past }}</span> {% endif %}{{ body }}</div>
+{% if source_domain %}<div class="source">{{ source_domain }}{% if source_date %} · {{ source_date }}{% endif %}</div>{% endif %}
+{% elif kind == 'swap' %}
+<h1 data-fit>{{ headline(heading) }}</h1>
+{% if bad %}<div class="bad">{{ bad }}</div>{% endif %}
+{% elif kind == 'step' %}
+<div class="row in"><div class="num" style="font-size:190px">{{ number }}</div><h2 data-fit style="font-size:80px">{{ heading }}</h2></div>
+<div class="{{ 'bubble' if bubble else 'quote' }} slam" data-fit>{{ body }}</div>
+{% elif kind == 'steps_recap' %}
+<div class="list in">{% for r in rows %}<div class="item"><b>{{ loop.index }}</b><div class="t" style="font-size:48px">{{ r }}</div></div>{% endfor %}</div>
+<section class="slab slam"><div class="sub" style="font-weight:800">{{ heading }}</div><div class="quote" data-fit style="font-size:68px;margin-top:8px">{{ body }}</div></section>
+{% elif kind == 'question' %}
+<h1 class="in" data-fit>{{ headline(heading) }}</h1>
+{% if body %}<section class="slab slam"><div class="quote" data-fit style="font-size:70px">{{ body }}</div></section>{% endif %}
+{% else %}
+<h2 class="in" data-fit>{{ heading }}</h2>
+<div class="quote in d1" data-fit style="font-size:64px;font-weight:650">{{ body }}</div>
+{% if source_title %}<div class="source in d2">{{ source_title }}<br>{{ source_domain }} · {{ source_date }}</div>{% endif %}
+{% endif %}
 {% endblock %}

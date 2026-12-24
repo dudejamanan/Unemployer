@@ -1,5 +1,6 @@
 """One bounded research/build step per refresh, isolated from opportunity state."""
 import json
+import re
 from datetime import datetime,timedelta,timezone
 from .store import migrate,now,update_topic,identifier
 from .research import config,seed,research_topic
@@ -30,6 +31,8 @@ def maintenance(pipeline,config_dir=None):
                     conn.execute("UPDATE content_items SET status='deferred',error=? WHERE id=?",(type(exc).__name__,roundup))
                     conn.execute("UPDATE research_runs SET status='deferred',completed_at=?,error=? WHERE id=?",(now(),type(exc).__name__,run));conn.commit()
                     return {'state':'deferred','content_id':roundup,'stage':'roundup_build'}
+    playbook=playbook_step(pipeline,cfg)
+    if playbook:return playbook
     news=tech_news_step(pipeline,cfg)
     if news:return news
     rows=conn.execute("SELECT * FROM career_topics WHERE status IN ('discovered','researching','researched','drafted','deferred') AND (retry_after IS NULL OR retry_after<=?) ORDER BY CASE status WHEN 'drafted' THEN 0 WHEN 'researched' THEN 1 ELSE 2 END,discovered_at",(now(),)).fetchall()
@@ -65,20 +68,41 @@ def roundup_weekdays(settings):
 ROUNDUP_THEMES = {
     'remote': {
         'match': lambda row: bool(REMOTE_RE.search((row['title'] or '') + ' ' + (row['location'] or ''))),
-        'title': '3 paid remote internships hiring right now',
-        'hook': 'Three paid remote roles you can apply to from home today.',
+        'title': '3 remote {kind} that pay',
+        'hook': 'Three remote {kind} that actually pay.',
     },
     'tech': {
         'match': lambda row: bool(DEMAND_RE.search(row['title'] or '')),
-        'title': '3 paid tech internships open right now',
-        'hook': 'Three paid tech roles open for applications right now.',
+        'title': '3 paid tech {kind} open now',
+        'hook': 'Three paid tech {kind} you can apply to today.',
     },
     'paid': {
         'match': lambda row: True,
-        'title': '3 of the best paid openings on our list today',
-        'hook': 'These are three of the best paid openings on our list today.',
+        'title': '3 of the best paid {kind} on our list',
+        'hook': 'Three of the best paid {kind} on our list today.',
     },
 }
+
+
+def grouped(text):
+    """15000 -> 15,000 in our own narration, so captions read cleanly."""
+    return re.sub(r'(?<![\d,.])\d{4,}(?![\d,])',lambda m:format(int(m.group()),','),text)
+
+
+def top_amount(row):
+    figures=[int(n.replace(',','')) for n in re.findall(r'\d[\d,]*',row['stipend_text'] or '')]
+    return max(figures,default=0)
+
+
+def top_pay(rows):
+    """Highest disclosed monthly rupee figure in the list, or '' if any is not comparable."""
+    from ..editorial import display_pay
+    best=0
+    for row in rows:
+        match=re.fullmatch(r'\u20b9([\d,]+)(?:\u2013([\d,]+))?/month',display_pay(row['stipend_text']))
+        if not match:return ''
+        best=max(best,int((match.group(2) or match.group(1)).replace(',','')))
+    return '\u20b9'+format(best,',')+'/month'
 
 
 def create_roundup(pipeline):
@@ -126,18 +150,24 @@ def create_roundup(pipeline):
         # Ascending pay, so "the last one pays the most" is true by construction.
         selected.sort(key=lambda r:compensation(r['stipend_text'])[1])
         amounts=[compensation(r['stipend_text'])[1] for r in selected]
-        hook=spec['hook']
-        if amounts[-1]>amounts[-2]:hook+=' Stay for the last one, it pays the most.'
+        # Only say "internships" when every pick is one.
+        kind='internships' if all(re.search(r'\bintern(?:ship)?s?\b',r['title'],re.I) for r in selected) else 'roles'
+        hook=spec['hook'].format(kind=kind)
+        # True for the whole range: a higher floor with a lower ceiling is not "the most".
+        tops=[top_amount(r) for r in selected]
+        if amounts[-1]>amounts[-2] and tops[-1]>=max(tops):hook+=' Number three pays the most.'
         lines=[hook]
         for i,r in enumerate(selected,1):
-            lines.append('Number '+str(i)+': '+r['title']+' at '+r['company']+', paying '+(spoken_pay(r['stipend_text']) or r['stipend_text'])+'.')
-        tail=['Check eligibility, location and the deadline on each source page.','Subscribe for a new list every day, and copy the links from the description.']
+            lines.append('Number '+str(i)+': '+r['title']+' at '+r['company']+', paying '+grouped(spoken_pay(r['stipend_text']) or r['stipend_text'])+'.')
+        tail=['Screenshot this list. The links are in the description.','Which one are you applying to? Comment the number, and subscribe for tomorrow\u2019s list.']
         if len(' '.join(lines+tail).split())>100:
-            tail=['Copy the application links from the description.']
+            tail=['The application links are in the description.']
         lines+=tail
         if len(' '.join(lines).split())>100:continue
-        title=spec['title']
-        description=('A source-linked daily shortlist; no selection guarantees.\n'
+        title=spec['title'].format(kind=kind)
+        top=top_pay(selected)
+        if top:title+=' up to '+top
+        description=('A source-linked daily shortlist; no selection guarantees. Check eligibility and the deadline on each source page.\n'
                      +'\n'.join(str(i)+'. '+r['company']+' - '+r['title']+': '+r['apply_url'] for i,r in enumerate(selected,1))
                      +'\n#Internships #RemoteJobs #FresherJobs #Shorts #Unemployer')
         script=ScriptDoc(lines[0],[VoiceoverLine(l) for l in lines],OnScreenText(title,'Unemployer','','','','','Links in the description'),title,description,['#Internships','#RemoteJobs','#FresherJobs','#Shorts','#Unemployer'])
@@ -153,8 +183,7 @@ def roundup_linkedin_post(conn,item,channel_url='https://www.youtube.com/@unempl
     """LinkedIn copy for a Top 3 list: each opening with its own link, no video-only CTAs."""
     from ..editorial import display_pay
     script=json.loads(item['script'])
-    # Every item is visible at once on LinkedIn, so the video's "stay for the last one" goes.
-    hook=script['hook'].replace('Stay for the last one, it pays the most.','Number 3 pays the most.')
+    hook=script['hook']
     parts=[script['title'],'',hook,'']
     for n,id in enumerate(json.loads(item['opportunity_ids']),1):
         r=conn.execute('SELECT * FROM opportunities WHERE id=?',(id,)).fetchone()
@@ -164,6 +193,23 @@ def roundup_linkedin_post(conn,item,channel_url='https://www.youtube.com/@unempl
             'Which one would you apply to? Tell me in the comments.','',
             'A new list every day on YouTube: '+channel_url,'','#Internships #RemoteJobs #FresherJobs #Unemployer']
     return '\n'.join(parts)
+
+
+def playbook_step(pipeline,cfg):
+    """Build the day's evergreen playbook, one per run."""
+    from .playbooks import create
+    conn=pipeline.posts.conn
+    pending=conn.execute("SELECT id FROM content_items WHERE format='playbook' AND status='drafted' LIMIT 1").fetchone()
+    content_id=pending['id'] if pending else create(pipeline)
+    if not content_id:return None
+    run=conn.execute('INSERT INTO research_runs(topic_id,stage,status,started_at) VALUES (?,?,?,?)',(None,'playbook_build','working',now())).lastrowid;conn.commit()
+    try:
+        build(conn,content_id,pipeline.settings,cfg);state,message='completed',None
+    except Exception as exc:
+        state,message='deferred',str(exc)[:350] if isinstance(exc,(ValueError,RuntimeError)) else type(exc).__name__
+        conn.execute("UPDATE content_items SET status='deferred',error=? WHERE id=?",(message,content_id))
+    conn.execute('UPDATE research_runs SET status=?,completed_at=?,error=? WHERE id=?',(state,now(),message,run));conn.commit()
+    return {'state':state,'content_id':content_id,'stage':'playbook_build'}
 
 
 def tech_news_step(pipeline,cfg):
